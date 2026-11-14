@@ -1,3 +1,9 @@
 #!/usr/bin/env bash
+
+echo "== IP connectivity (1.1.1.1) =="
 ping -c 2 1.1.1.1
+echo
+echo "== DNS resolution (google.com) =="
 ping -c 2 google.com
+echo
+echo "Done."

@@ -4,7 +4,14 @@
 ---- MONITORS ----
 ------------------
 
--- See https://wiki.hypr.land/configuring/core/monitors/
+
+-- CUSTOM FOR MY HOME SETUP 
+
+-- Position is in pixels from the top-left origin. 1920x0 puts the monitor to the right of a 1920-wide one; 0x-1080 puts it above; -1920x0 puts it to the left.
+hl.monitor({ output = "HDMI-A-1", mode = "1920x1080@240", position = "0x-1080", scale = 1 })
+hl.monitor({ output = "eDP-1",    mode = "1920x1080@144", position = "0x0",     scale = 1 })
+
+-- fallback for any other monitor
 hl.monitor({
     output   = "",
     mode     = "1920x1080@144",
