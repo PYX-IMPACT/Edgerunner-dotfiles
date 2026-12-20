@@ -9,7 +9,7 @@
 
 local FX = {
   sparks          = true,   -- universal red spark overlay (Quickshell, see sparks/shell.qml)
-  spinning_border = false,  -- rotating gradient border (re-renders every frame: costs GPU/battery)
+  spinning_border = true,  -- rotating gradient border (re-renders every frame: costs GPU/battery)
   glow            = true,   -- red-hot glow around the focused window
   rofi_dim        = false,  -- dim everything behind the SUPER+R menu (also dims the spark overlay, so off)
 }
@@ -102,6 +102,13 @@ hl.layer_rule({
   blur = true, ignore_alpha = 0.2,
 })
 -- (find your real layer names with:  hyprctl layers)
+
+hl.layer_rule({
+  name  = "edgerunner-settings",
+  match = { namespace = "settings" },
+  blur = true, ignore_alpha = 0.3,
+  animation = "fade",
+})
 
 -- ----------------------------------------------------------- red spark FX --
 -- A click-through fullscreen Quickshell overlay that fires red lightning + sparks on

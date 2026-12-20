@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# phonelink - toggle SSH access for your phone (Edgerunners style)
+# usage: phonelink [on|off|status|toggle]
+
+Y=$'\e[38;2;252;238;10m'; C=$'\e[38;2;2;215;242m'; R=$'\e[38;2;255;0;60m'
+M=$'\e[38;2;255;0;170m'; G=$'\e[38;2;0;255;140m'; D=$'\e[2m'; B=$'\e[1m'; N=$'\e[0m'
+
+say(){ printf "%s" "$1" | while IFS= read -rn1 ch; do printf "%s" "$ch"; sleep 0.008; done; echo; }
+
+banner(){
+  printf "\n${Y}${B} ▛▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n"
+  printf " ▌ ${C}N E T R U N N E R${Y}  //  ${M}P H O N E   L I N K${Y}\n"
+  printf " ▙▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄${N}\n\n"
+}
+
+status(){
+  local ip sess en
+  ip=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -1)
+  sess=$(ss -Htn state established '( sport = :22 )' | wc -l)
+  en=$(systemctl is-enabled sshd 2>/dev/null)
+  if systemctl is-active --quiet sshd; then
+    echo " ${G}${B}● UPLINK ONLINE${N}"
+  else
+    echo " ${R}${B}○ UPLINK SEVERED${N}"
+  fi
+  echo " ${D}├─${N} ${C}boot persist${N} : ${Y}${en:-unknown}${N}"
+  echo " ${D}├─${N} ${C}local addr${N}   : ${Y}${ip:-none}${N}"
+  echo " ${D}├─${N} ${C}live sessions${N}: ${Y}${sess}${N}"
+  echo " ${D}└─${N} ${C}connect via${N}  : ${M}ssh $USER@${ip:-<ip>}${N}"
+  echo
+}
+
+on(){
+  say " ${C}>> initiating handshake...${N}"
+  sudo systemctl enable --now sshd &>/dev/null \
+    && say " ${G}>> daemon online. phone can jack in.${N}" \
+    || say " ${R}>> ICE detected. enable failed.${N}"
+  echo; status
+}
+
+off(){
+  say " ${C}>> flatlining uplink...${N}"
+  sudo systemctl disable --now sshd &>/dev/null \
+    && say " ${R}>> link severed. nobody gets in.${N}" \
+    || say " ${R}>> failed to sever link.${N}"
+  echo; status
+}
+
+banner
+case "${1:-toggle}" in
+  on)     on ;;
+  off)    off ;;
+  status) status ;;
+  toggle) if systemctl is-active --quiet sshd; then off; else on; fi ;;
+  *) echo " ${Y}usage:${N} phonelink [on|off|status|toggle]" ;;
+esac

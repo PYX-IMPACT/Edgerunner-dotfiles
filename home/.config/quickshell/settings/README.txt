@@ -1,0 +1,4 @@
+Install:
+  mkdir -p ~/.config/quickshell && tar -xzf settings.tar.gz -C ~/.config/quickshell
+  qs -c settings            # starts the daemon (put it in hyprland.lua autostart)
+  qs -c settings ipc call settings toggle

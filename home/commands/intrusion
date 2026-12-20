@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# intrusion - check who is logged in / has logged in to this laptop (Edgerunners style)
+
+Y=$'\e[38;2;252;238;10m'; C=$'\e[38;2;2;215;242m'; R=$'\e[38;2;255;0;60m'
+M=$'\e[38;2;255;0;170m'; G=$'\e[38;2;0;255;140m'; D=$'\e[2m'; B=$'\e[1m'; N=$'\e[0m'
+
+# ---- edit these: devices/keys you trust ----
+TRUSTED_IPS=("192.168.0.24")
+TRUSTED_KEYS=("SHA256:+bO4ewwXeoDT195PO0y6zE4f4cThAZz+aZyOKnKo+LA")
+# ports you expect to be open to the network (mDNS, DHCPv6, DHCP)
+EXPECTED_PORTS=(5353 546 68)
+# --------------------------------------------
+
+ALERTS=0
+EXPOSED=0
+trusted_ip(){ local x; for x in "${TRUSTED_IPS[@]}"; do [[ "$1" == "$x" ]] && return 0; done; return 1; }
+trusted_key(){ local x; for x in "${TRUSTED_KEYS[@]}"; do [[ "$1" == "$x" ]] && return 0; done; return 1; }
+expected_port(){ local x; for x in "${EXPECTED_PORTS[@]}"; do [[ "$1" == "$x" ]] && return 0; done; return 1; }
+sec(){ printf "\n${Y}${B}▌▌ %s${N} ${D}────────────────────────────${N}\n" "$1"; }
+alert(){ ALERTS=$((ALERTS+1)); }
+
+sudo -v || exit 1
+HOST=$(cat /etc/hostname 2>/dev/null || uname -n)
+printf "\n${Y}${B} ▛▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n"
+printf " ▌ ${R}I N T R U S I O N   S C A N${Y}  //  ${C}%s${Y}\n" "$HOST"
+printf " ▙▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄${N}\n"
+
+# ---------------------------------------------------------------
+sec "ACTIVE SESSIONS"
+found=0
+while read -r id _; do
+  [[ -z "$id" ]] && continue
+  info=$(loginctl show-session "$id" -p Name -p Remote -p RemoteHost -p TTY -p Type -p Class 2>/dev/null)
+  get(){ sed -n "s/^$1=//p" <<< "$info"; }
+  [[ "$(get Class)" != "user" ]] && continue
+  found=1
+  user=$(get Name); tty=$(get TTY); type=$(get Type); rhost=$(get RemoteHost)
+  where=${tty:-$type}
+  if [[ "$(get Remote)" == "yes" ]]; then
+    if trusted_ip "$rhost"; then
+      echo " ${Y}●${N} ${C}$user${N} via ${Y}$rhost${N} ${D}($where, trusted)${N}"
+    else
+      echo " ${R}${B}▲ $user via $rhost ($where)  << UNKNOWN${N}"; alert
+    fi
+  else
+    echo " ${G}●${N} ${C}$user${N} on $where ${D}(local, $type, session $id)${N}"
+  fi
+done < <(loginctl list-sessions --no-legend 2>/dev/null)
+[[ $found -eq 0 ]] && echo " ${D}no user sessions found${N}"
+
+# ---------------------------------------------------------------
+sec "LIVE SSH CONNECTIONS"
+conns=$(ss -Htn state established '( sport = :22 )' | awk '{print $4}')
+if [[ -z "$conns" ]]; then
+  echo " ${G}● none. port 22 is quiet.${N}"
+else
+  while read -r peer; do
+    ip=${peer%:*}
+    if trusted_ip "$ip"; then echo " ${Y}● $ip${N} ${D}(trusted)${N}"
+    else echo " ${R}${B}▲ $ip  << UNKNOWN${N}"; alert; fi
+  done <<< "$conns"
+fi
+
+# ---------------------------------------------------------------
+sec "SSH KEY LOGINS (30 days)"
+acc=$(sudo journalctl _COMM=sshd-session --since "30 days ago" -o short-iso --no-pager 2>/dev/null | grep "Accepted")
+if [[ -z "$acc" ]]; then
+  echo " ${G}● no ssh logins.${N}"
+else
+  echo "$acc" | awk '{print $1, $7, $9, $14}' | sort -u | tail -8 | while read -r ts usr ip fp; do
+    if trusted_ip "$ip" && trusted_key "$fp"; then
+      echo " ${Y}●${N} ${D}${ts:0:19}${N} ${C}$usr${N}@${Y}$ip${N} ${D}key ok${N}"
+    else
+      echo " ${R}${B}▲ ${ts:0:19} $usr@$ip  UNTRUSTED${N}"
+    fi
+  done
+  echo "$acc" | awk '{print $9, $14}' | sort -u | while read -r ip fp; do
+    trusted_ip "$ip" && trusted_key "$fp" || echo "ALERT"
+  done | grep -q ALERT && alert
+fi
+
+# ---------------------------------------------------------------
+sec "BREAK-IN ATTEMPTS"
+fails=$(sudo journalctl _COMM=sshd-session --since "30 days ago" --no-pager 2>/dev/null | grep -cE "Failed|Invalid user")
+if [[ "${fails:-0}" -gt 0 ]]; then
+  echo " ${R}${B}▲ $fails failed ssh attempts in 30 days${N}"; alert
+else
+  echo " ${G}● zero failed ssh attempts${N}"
+fi
+echo " ${D}failed local/console logins:${N}"
+sudo lastb -n 5 2>/dev/null | grep -v '^$' | grep -v btmp | sed "s/^/   ${D}/; s/$/${N}/"
+
+# ---------------------------------------------------------------
+sec "AUTHORIZED KEYS"
+if [[ -f ~/.ssh/authorized_keys ]]; then
+  while read -r bits fp comment rest; do
+    if trusted_key "$fp"; then echo " ${Y}●${N} ${C}$comment${N} ${D}$rest${N} ${D}(trusted)${N}"
+    else echo " ${R}${B}▲ UNKNOWN KEY: $fp $comment${N}"; alert; fi
+  done < <(ssh-keygen -lf ~/.ssh/authorized_keys 2>/dev/null)
+else
+  echo " ${G}● no authorized_keys file${N}"
+fi
+
+# ---------------------------------------------------------------
+sec "LISTENING PORTS"
+declare -A seen
+while read -r proto state rq sq local peer proc; do
+  [[ -z "$local" ]] && continue
+  port=${local##*:}; addr=${local%:*}
+  key="$proto:$port"; [[ -n "${seen[$key]}" ]] && continue; seen[$key]=1
+  name=$(sed -n 's/.*(("\([^"]*\)".*/\1/p' <<< "$proc"); name=${name:-unknown}
+  if [[ "$addr" == 127.* || "$addr" == "[::1]" ]]; then
+    echo " ${G}●${N} ${C}$proto${N} ${D}:$port${N} ${D}($name)${N} ${G}local only${N}"
+  elif expected_port "$port"; then
+    echo " ${Y}●${N} ${C}$proto${N} ${Y}:$port${N} ${D}($name)${N} ${D}network, expected${N}"
+  else
+    echo " ${M}${B}◆ $proto :$port${N} ${D}($name)${N} ${M}EXPOSED TO NETWORK${N}"
+    EXPOSED=$((EXPOSED+1))
+  fi
+done < <(sudo ss -tulpnH 2>/dev/null)
+
+# ---------------------------------------------------------------
+sec "VERDICT"
+if [[ $ALERTS -gt 0 ]]; then
+  echo " ${R}${B}█ $ALERTS THREAT FLAG(S). investigate before trusting this machine.${N}"
+  echo " ${D}  run: phonelnk off  &&  change wifi + ssh keys${N}"
+elif [[ $EXPOSED -gt 0 ]]; then
+  echo " ${G}${B}█ NO INTRUDERS.${N} ${M}$EXPOSED port(s) open to your network, check they're yours.${N}"
+else
+  echo " ${G}${B}█ ALL CLEAR. no hostile signatures detected.${N}"
+fi
+echo

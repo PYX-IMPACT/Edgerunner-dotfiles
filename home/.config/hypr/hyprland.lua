@@ -41,6 +41,7 @@ local menu        = "qs -c launcher ipc call launcher toggle"
 
  hl.on("hyprland.start", function () 
    hl.exec_cmd("quickshell -c notifs")
+   hl.exec_cmd("qs -c settings")
  end)
 
 
@@ -320,6 +321,8 @@ hl.bind(mainMod .. " + J", hl.dsp.layout("togglesplit"))    -- dwindle only
 
 hl.bind(mainMod .. " + W", hl.dsp.exec_cmd("firefox"))
 
+hl.bind(mainMod .. " + I", hl.dsp.exec_cmd("qs -c settings ipc call settings toggle"))
+
 
 -- numlock
 hl.config({
@@ -457,3 +460,6 @@ hl.window_rule({
 -- ANIMATIONS 
 
 require("animations")
+
+-- OVERRIDE
+pcall(require, "monitors_override")
