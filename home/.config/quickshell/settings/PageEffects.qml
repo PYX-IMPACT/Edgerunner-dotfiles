@@ -2,13 +2,12 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Effects: animated wallpaper on/off + the FX switches from animations.lua.
-// The FX switches are edited in place in animations.lua (the FX = { ... } table) and Hyprland is reloaded.
+// Effects: the FX switches from animations.lua (the FX = { ... } table at the top).
+// They are edited in place and Hyprland is reloaded. The spark overlay is also started / stopped live.
 Item {
     id: page
     signal focusBack()
 
-    property bool wall: false
     property bool sparks: false
     property bool glow: false
     property bool spin: false
@@ -36,17 +35,9 @@ Item {
         }
     }
 
-    function setWall(v) {
-        page.wall = v
-        if (v) Quickshell.execDetached(Theme.wallStart)
-        else Quickshell.execDetached(["pkill", "-x", Theme.wallProc])
-        verifyT.restart()
-    }
+    Component.onCompleted: { fxP.running = true; sparkP.running = true }
 
-    function refresh() { fxP.running = true; wallP.running = true; sparkP.running = true }
-    Component.onCompleted: refresh()
-
-    Timer { id: verifyT; interval: 900; onTriggered: { wallP.running = true; sparkP.running = true } }
+    Timer { id: verifyT; interval: 900; onTriggered: sparkP.running = true }
 
     Process {
         id: fxP
@@ -54,11 +45,6 @@ Item {
             "grep -E '^[[:space:]]*(sparks|spinning_border|glow|rofi_dim)[[:space:]]*=[[:space:]]*(true|false)' \"$0\"",
             Theme.animFile]
         stdout: StdioCollector { onStreamFinished: page.parseFx(text) }
-    }
-    Process {
-        id: wallP
-        command: ["pgrep", "-x", Theme.wallProc]
-        onExited: (code, status) => page.wall = (code === 0)
     }
     Process {
         id: sparkP
@@ -77,17 +63,6 @@ Item {
             id: col
             width: fl.width - 10
             spacing: 10
-
-            SectionLabel { width: col.width; label: "BACKGROUND" }
-            HudToggle {
-                width: col.width
-                label: "ANIMATED WALLPAPER"
-                sub: "PROCESS: " + Theme.wallProc.toUpperCase() + "   //   STARTS / STOPS LIVE"
-                checked: page.wall
-                onToggled: v => page.setWall(v)
-            }
-
-            Item { width: 1; height: 6 }
 
             SectionLabel { width: col.width; label: "HYPRLAND FX" }
             HudToggle {
@@ -113,8 +88,8 @@ Item {
             }
             HudToggle {
                 width: col.width
-                label: "DIM BEHIND LAUNCHER"
-                sub: "DIMS EVERYTHING BEHIND SUPER+R"
+                label: "DIM BEHIND MENUS"
+                sub: "DIMS EVERYTHING BEHIND SUPER+R AND SETTINGS"
                 checked: page.dim
                 onToggled: v => page.setFx("rofi_dim", v)
             }

@@ -19,9 +19,14 @@ Singleton {
     readonly property string home: Quickshell.env("HOME")
 
     // ---- things you may need to change ----
-    // process name of your animated wallpaper (pgrep -x NAME / pkill -x NAME) and how to start it again
-    readonly property string wallProc: "mpvpaper"
+    // process name of your wallpaper (pgrep -x NAME / pkill -x NAME) and how to start it again (your wall script runs swaybg)
+    readonly property string wallProc: "swaybg"
     readonly property var wallStart: [home + "/commands/wall"]
+    // wallpaper picker starts here; wall copies the chosen image to wallCurrent
+    readonly property string wallDir: home + "/Pictures"
+    readonly property string wallCurrent: home + "/Pictures/Current.jpg"
+    // short feedback sound for output volume changes (cut from 34s-36s of the Cyberpunk SFX mp3)
+    readonly property string soundVol: home + "/.config/quickshell/settings/sounds/vol.wav"
     // the FX switches live at the top of this file
     readonly property string animFile: home + "/.config/hypr/animations.lua"
     // written by the DISPLAY page, loaded from the end of hyprland.lua

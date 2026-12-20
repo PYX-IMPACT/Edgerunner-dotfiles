@@ -7,6 +7,7 @@ Item {
     property int blocks: 20
     property color tint: Theme.cyan
     signal moved(real v)
+    signal released()
 
     implicitHeight: 22
     implicitWidth: 300
@@ -34,6 +35,7 @@ Item {
             s.moved(Math.round(v * s.blocks) / s.blocks)
         }
         onPressed: mouse => set(mouse.x)
+        onReleased: s.released()
         onPositionChanged: mouse => { if (pressed) set(mouse.x) }
     }
 }

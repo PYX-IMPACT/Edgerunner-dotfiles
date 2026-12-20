@@ -1,7 +1,7 @@
 // Settings panel. Save as ~/.config/quickshell/settings/shell.qml (next to the other files in this folder).
 // Open / close:   qs -c settings ipc call settings toggle
-// Jump to a page: qs -c settings ipc call settings goto 3      (1 display, 2 network, 3 audio, 4 effects)
-// Keys: 1-4 or Up/Down/Tab = page, Esc = close.
+// Jump to a page: qs -c settings ipc call settings goto 3      (1 display, 2 network, 3 audio, 4 wallpaper, 5 effects)
+// Keys: 1-5 or Up/Down/Tab = page, Esc = close.
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -29,7 +29,8 @@ PanelWindow {
         { code: "01", name: "DISPLAY", sub: "DISP//CFG",  file: "PageDisplay.qml" },
         { code: "02", name: "NETWORK", sub: "NET//LINK",  file: "PageNetwork.qml" },
         { code: "03", name: "AUDIO",   sub: "AUDIO//BUS", file: "PageAudio.qml" },
-        { code: "04", name: "EFFECTS", sub: "FX//CORE",   file: "PageEffects.qml" }
+        { code: "04", name: "WALLPAPER", sub: "WALL//IMG", file: "PageWallpaper.qml" },
+        { code: "05", name: "EFFECTS", sub: "FX//CORE",   file: "PageEffects.qml" }
     ]
 
     function close() {

@@ -11,7 +11,7 @@ local FX = {
   sparks          = true,   -- universal red spark overlay (Quickshell, see sparks/shell.qml)
   spinning_border = true,  -- rotating gradient border (re-renders every frame: costs GPU/battery)
   glow            = true,   -- red-hot glow around the focused window
-  rofi_dim        = false,  -- dim everything behind the SUPER+R menu (also dims the spark overlay, so off)
+  rofi_dim        = true,  -- dim everything behind the SUPER+R menu (also dims the spark overlay, so off)
 }
 
 -- ------------------------------------------------------------------ curves --
@@ -107,6 +107,13 @@ hl.layer_rule({
   name  = "edgerunner-settings",
   match = { namespace = "settings" },
   blur = true, ignore_alpha = 0.3,
+  animation = "fade",
+})
+
+hl.layer_rule({
+  name  = "edgerunner-settings",
+  match = { namespace = "settings" },
+  blur = true, ignore_alpha = 0.3, dim_around = FX.rofi_dim,
   animation = "fade",
 })
 
