@@ -224,7 +224,7 @@ read_list() { # read_list <file>  -> entries without comments / blank lines
   sed -E 's/#.*//; s/^[[:space:]]+//; s/[[:space:]]+$//' "$1" | grep -v '^$' || true
 }
 
-font_present() { local out; out=$(fc-list 2>/dev/null || true); grep -qiF -- "$1" <<< "$out"; }
+font_present() { local out pat; out=$(fc-list 2>/dev/null || true); out=${out// /}; pat=${1// /}; grep -qiF -- "$pat" <<< "$out"; }   # ignores spaces: "JetBrains Mono" matches "JetBrainsMono Nerd Font"
 
 ensure_filesdb() { # pacman -F needs the files database; refreshing it needs sudo (skipped in read-only doctor)
   ((FILESDB)) && return 0
