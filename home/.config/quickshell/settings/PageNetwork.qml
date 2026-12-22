@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Wi-Fi through iwd (iwctl). Scan, connect (asks for the passphrase on new secured networks), disconnect.
+// Wi-Fi through NetworkManager (nmcli). Scan, connect (asks for the passphrase on new secured networks), disconnect.
 Item {
     id: page
     signal focusBack()
@@ -15,53 +15,59 @@ Item {
     property var known: []
     property string askFor: ""
     property string pendingSsid: ""
+    property bool newProfile: false
     property string msg: ""
 
-    function strip(s) { return s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "") }
     function say(s) { msg = s; msgT.restart() }
 
-    function parseNets(raw) {
-        var out = []
-        var lines = raw.split("\n")
-        for (var i = 0; i < lines.length; i++) {
-            var ln = lines[i]
-            var m = strip(ln).match(/^\s*(>)?\s*(.+?)\s{2,}(open|psk|8021x|wep)\s+(\*+)\s*$/)
-            if (!m) continue
-            // signal: count the stars that come before the first colour change (the dim ones are the unused bars)
-            var tail = ln.substring(ln.lastIndexOf(m[3]) + m[3].length)
-            var segs = tail.split(/\x1b\[[0-9;]*m/)
-            var bars = m[4].length
-            for (var k = 0; k < segs.length; k++) {
-                var c = (segs[k].match(/\*/g) || []).length
-                if (c > 0) { bars = c; break }
-            }
-            out.push({ ssid: m[2], sec: m[3], bars: Math.min(4, bars) })
+    // nmcli -t separates fields with ":" and escapes real ones as "\:"
+    function fields(line) {
+        var out = [""]
+        for (var i = 0; i < line.length; i++) {
+            if (line[i] === "\\" && i + 1 < line.length) out[out.length - 1] += line[++i]
+            else if (line[i] === ":") out.push("")
+            else out[out.length - 1] += line[i]
         }
         return out
     }
 
+    function parseNets(raw) {
+        var best = {}
+        var lines = raw.split("\n")
+        for (var i = 0; i < lines.length; i++) {
+            var f = fields(lines[i])               // SIGNAL, SECURITY, SSID
+            if (f.length < 3 || f[2] === "") continue
+            var sig = parseInt(f[0]) || 0
+            var sec = f[1].indexOf("802.1X") >= 0 ? "8021x" : (f[1] === "" || f[1] === "--" ? "open" : "psk")
+            if (!best[f[2]] || sig > best[f[2]].sig)
+                best[f[2]] = { ssid: f[2], sec: sec, sig: sig, bars: Math.max(1, Math.min(4, Math.ceil(sig / 25))) }
+        }
+        return Object.keys(best).map(k => best[k]).sort((a, b) => b.sig - a.sig)
+    }
+
     function parseKnown(raw) {
         var out = []
-        var lines = strip(raw).split("\n")
+        var lines = raw.split("\n")
         for (var i = 0; i < lines.length; i++) {
-            var m = lines[i].match(/^\s*(.+?)\s{2,}(open|psk|8021x|wep)\s+/)
-            if (m) out.push(m[1])
+            var f = fields(lines[i])               // NAME, TYPE
+            if (f[1] === "802-11-wireless") out.push(f[0])
         }
         return out
     }
 
     function parseShow(raw) {
-        var t = strip(raw)
-        var st = t.match(/^\s*State\s+(\S+)/m)
-        var cn = t.match(/^\s*Connected network\s+(.+?)\s*$/m)
-        var ip4 = t.match(/^\s*IPv4 address\s+(\S+)/m)
-        connected = st ? st[1] === "connected" : false
-        current = cn ? cn[1] : ""
-        ip = ip4 ? ip4[1] : ""
-        if (pendingSsid !== "") {
-            say((connected && current === pendingSsid) ? "LINK ESTABLISHED // " + pendingSsid : "ACCESS DENIED // " + pendingSsid + " // CHECK PASSPHRASE")
-            pendingSsid = ""
+        var isUp = false, name = "", addr = ""
+        var lines = raw.split("\n")
+        for (var i = 0; i < lines.length; i++) {
+            var f = fields(lines[i])
+            if (f[0] === "GENERAL.STATE") isUp = f[1].indexOf("100 ") === 0
+            else if (f[0].indexOf("IP4.ADDRESS") === 0 && addr === "") addr = f[1]
+            else if (f[0] === "GENERAL.CONNECTION") name = f[1]
+            else if (f[0] === "*") name = f[1]     // real SSID of the network in use
         }
+        connected = isUp
+        current = isUp ? name : ""
+        ip = isUp ? addr : ""
     }
 
     function refresh() { showP.running = true; knownP.running = true; getP.running = true }
@@ -74,11 +80,11 @@ Item {
     function connect(ssid, pass) {
         if (connP.running) return
         pendingSsid = ssid
+        newProfile = known.indexOf(ssid) < 0
         say("CONNECTING // " + ssid)
-        var cmd = ["iwctl"]
-        if (pass !== "") cmd.push("--passphrase", pass)
-        cmd.push("station", dev, "connect", ssid)
-        connP.command = cmd
+        if (pass !== "") connP.command = ["nmcli", "device", "wifi", "connect", ssid, "password", pass, "ifname", dev]
+        else if (!newProfile) connP.command = ["nmcli", "connection", "up", "id", ssid, "ifname", dev]
+        else connP.command = ["nmcli", "device", "wifi", "connect", ssid, "ifname", dev]
         connP.running = true
     }
 
@@ -89,7 +95,7 @@ Item {
     }
 
     function disconnectNow() {
-        Quickshell.execDetached(["iwctl", "station", dev, "disconnect"])
+        Quickshell.execDetached(["nmcli", "device", "disconnect", dev])
         say("DISCONNECTING ...")
         afterT.restart()
     }
@@ -119,23 +125,41 @@ Item {
             }
         }
     }
-    Process { id: scanP; command: ["iwctl", "station", page.dev, "scan"]; onExited: getT.restart() }
+    Process {
+        id: scanP
+        command: ["nmcli", "device", "wifi", "rescan", "ifname", page.dev]
+        onExited: getT.restart()
+    }
     Process {
         id: getP
-        command: ["iwctl", "station", page.dev, "get-networks"]
+        command: ["nmcli", "-t", "-f", "SIGNAL,SECURITY,SSID", "device", "wifi", "list", "ifname", page.dev, "--rescan", "no"]
         stdout: StdioCollector { onStreamFinished: page.nets = page.parseNets(text) }
     }
     Process {
         id: knownP
-        command: ["iwctl", "known-networks", "list"]
+        command: ["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"]
         stdout: StdioCollector { onStreamFinished: page.known = page.parseKnown(text) }
     }
     Process {
         id: showP
-        command: ["iwctl", "station", page.dev, "show"]
+        command: ["sh", "-c", "nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show \"$1\"; nmcli -t -f IN-USE,SSID device wifi list ifname \"$1\" --rescan no | grep '^[*]'", "sh", page.dev]
+        environment: ({ LC_ALL: "C.UTF-8" })
         stdout: StdioCollector { onStreamFinished: page.parseShow(text) }
     }
-    Process { id: connP; onExited: { showP.running = true; getP.running = true } }
+    Process {
+        id: connP
+        onExited: exitCode => {
+            var s = page.pendingSsid
+            page.pendingSsid = ""
+            if (exitCode === 0) page.say("LINK ESTABLISHED // " + s)
+            else {
+                page.say("ACCESS DENIED // " + s + " // CHECK PASSPHRASE")
+                // drop the half-made profile so the next try asks for the passphrase again
+                if (page.newProfile) Quickshell.execDetached(["nmcli", "connection", "delete", "id", s])
+            }
+            afterT.restart()
+        }
+    }
 
     // ---------- status card ----------
     Item {
@@ -149,7 +173,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 3
             Text {
-                text: page.dev === "" ? "NO WIRELESS INTERFACE" : (page.connected ? "LINKED // " + page.current : "OFFLINE")
+                text: page.dev === "" ? "NO WIRELESS INTERFACE" : (page.connected ? (page.ip !== "" ? "LINKED // " : "NO IP // ") + page.current : "OFFLINE")
                 color: page.dev === "" ? Theme.red : Theme.cyan
                 font.family: Theme.fontName; font.pixelSize: 19; font.bold: true; font.letterSpacing: 1
             }

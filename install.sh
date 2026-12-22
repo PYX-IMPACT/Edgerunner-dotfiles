@@ -45,7 +45,7 @@ DEP_MAP=(
   "inotifywait|inotify-tools" "playerctl|playerctl" "brightnessctl|brightnessctl" "wpctl|wireplumber"
   "pw-play|pipewire" "pw-record|pipewire" "pactl|pipewire-pulse" "grim|grim" "slurp|slurp"
   "wl-copy|wl-clipboard" "wl-paste|wl-clipboard" "swaybg|swaybg" "thunar|thunar" "firefox|firefox"
-  "kitty|kitty" "waybar|waybar" "rofi|rofi-wayland|rofi" "fastfetch|fastfetch" "iwctl|iwd"
+  "kitty|kitty" "waybar|waybar" "rofi|rofi-wayland|rofi" "fastfetch|fastfetch"
   "nmcli|networkmanager" "bluetoothctl|bluez-utils" "jq|jq" "curl|curl" "git|git" "unzip|unzip"
   "cliphist|cliphist" "wtype|wtype" "btop|btop" "cava|cava" "pavucontrol|pavucontrol" "nvim|neovim"
   "fzf|fzf" "eza|eza" "bat|bat" "zoxide|zoxide" "starship|starship" "hyprlock|hyprlock"
@@ -60,7 +60,7 @@ FONT_MAP=(
   "CaskaydiaCove|ttf-cascadia-code-nerd"
 )
 # binaries that must exist after install (doctor / final check)
-REQUIRED=(hyprctl quickshell waybar kitty swaybg brightnessctl wpctl pw-play pw-record iwctl playerctl grim slurp wl-copy)
+REQUIRED=(hyprctl quickshell waybar kitty swaybg brightnessctl wpctl pw-play pw-record nmcli playerctl grim slurp wl-copy)
 
 YES=0; DEPS=1; SKIP_PULL=0
 FAILED=()
@@ -501,14 +501,17 @@ enable_services() {
       sudo systemctl enable -f greetd.service && ok "greetd enabled (takes effect on next boot)" || warn "could not enable greetd"
     fi
   fi
-  if have iwctl; then
-    if systemctl is-active --quiet NetworkManager wpa_supplicant 2>/dev/null; then
-      warn "NetworkManager/wpa_supplicant is running - the settings Wi-Fi page talks to iwd, so it will stay empty until you switch"
-    elif ! systemctl is-enabled --quiet iwd 2>/dev/null; then
-      sudo systemctl enable --now iwd.service && ok "iwd enabled" || warn "could not enable iwd"
-      warn "iwd needs DHCP: set EnableNetworkConfiguration=true under [General] in /etc/iwd/main.conf"
-    fi
-  fi
+  if have nmcli; then
+    if sudo systemctl enable NetworkManager.service; then
+      ok "NetworkManager enabled (takes over Wi-Fi after a reboot)"
+      # only one thing should manage the network; no --now, so this session stays online
+      sudo systemctl disable iwd.service systemd-networkd.service 2>/dev/null || true
+      if grep -qs 'wifi.backend=iwd' /etc/NetworkManager/conf.d/wifi_backend.conf; then
+        sudo rm /etc/NetworkManager/conf.d/wifi_backend.conf && ok "removed the iwd backend setting"
+      fi
+      info "after rebooting, join Wi-Fi with:  nmcli device wifi connect \"NAME\" --ask"
+    else warn "could not enable NetworkManager"; fi
+  else warn "NetworkManager is not installed - run:  sudo pacman -S networkmanager"; fi
   if [[ -f $HOME/.config/systemd/user/watchcmds.service ]]; then
     systemctl --user daemon-reload 2>/dev/null || true
     if systemctl --user enable --now watchcmds.service 2>/dev/null; then ok "watchcmds user service enabled"
