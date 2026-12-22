@@ -1,0 +1,5 @@
+# AUR packages (built with yay/paru; yay-bin is bootstrapped if you have neither).
+# Rajdhani is bundled in the repo (home/.local/share/fonts/Rajdhani), no AUR package needed.
+# Uncomment what you use:
+# spotify
+# visual-studio-code-bin

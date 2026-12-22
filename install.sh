@@ -1,145 +1,117 @@
 #!/usr/bin/env bash
-# Edgerunner-dotfiles installer
+# Edgerunner-dotfiles installer (Arch Linux)
 #
-#   ./install.sh              interactive menu (arrow keys / j k, enter)
-#                             (no terminal attached: toggles install/uninstall)
-#   ./install.sh install      force install
-#   ./install.sh uninstall    force uninstall (restores your old setup)
-#   ./install.sh toggle       install if not installed, uninstall if installed
-#   ./install.sh update       pull latest from git + sync changes (no uninstall needed)
-#   ./install.sh pull         copy your LIVE configs (hyprland.lua, quickshell, kitty, ...) into the repo
-#   ./install.sh status       show what's installed + where the backup lives
-#   add -y / --yes to skip prompts,  --fast to skip animations,  NO_COLOR=1 for plain output
+#   ./install.sh              menu (arrow keys / j k, enter)
+#   ./install.sh install      back up your setup, install packages + fonts + dotfiles, enable services
+#   ./install.sh update       git pull, then sync changed files and any new packages
+#   ./install.sh deps         only install / verify packages and fonts
+#   ./install.sh doctor       check everything the rice needs is present (changes nothing)
+#   ./install.sh uninstall    remove the dotfiles and restore your backup
+#   ./install.sh status
+#   flags: -y/--yes  assume yes    --no-deps  skip packages    --fast  no animations    NO_COLOR=1
 #
-# Repo layout:
-#   home/   -> ~/        (home/.config/hypr/hyprland.lua, home/commands/, ...)
-#   etc/    -> /etc      (sudo; greetd etc. Stock Arch files are excluded, see EXCLUDES)
-#   extras/dconf.ini     loaded with `dconf load /`
-#   packages.txt         installed with --needed (optional)
-#
-# Your existing ~/.bashrc is never overwritten: home/.bashrc (if present) is
-# appended as a marked block that uninstall removes cleanly.
+# Repo layout
+#   home/              -> ~          (home/.config/quickshell/settings is the settings app)
+#   etc/               -> /etc       (sudo)
+#   extras/dconf.ini                 loaded with `dconf load /`
+#   packages.txt                     official-repo packages, one per line   (a|b = first one available)
+#   packages-aur.txt                 AUR packages, built with yay/paru
+# Export your live setup into the repo with `dotsync`, publish with `dotpush`.
 
-set -euo pipefail
+set -Eeuo pipefail
+shopt -s nullglob
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/edgerunner-dotfiles"
 MANIFEST="$STATE_DIR/manifest.tsv"
 META="$STATE_DIR/meta"
 BACKUP_ROOT="$HOME/.dotfiles-backup"
-MARK_BEGIN="# >>> edgerunner-dotfiles >>>"
-MARK_END="# <<< edgerunner-dotfiles <<<"
+OLD_HOME="/home/whoami"          # absolute paths in the configs; rewritten to $HOME when the username differs
 
-# Never installed from the repo. Stock Arch files (fontconfig, gtk, zsh) must not
-# be copied over /etc - they belong to packages and would go stale.
+# never installed from the repo
 EXCLUDES=('*/.git/*' '*.md' 'LICENSE*' 'install.sh' '*.bak' '*.bak.*' '*~'
-          'Gallery/*' 'extras/*' 'packages.txt'
+          'Gallery/*' 'extras/*' 'packages.txt' 'packages-aur.txt'
           'etc/fonts/*' 'etc/gtk-3.0/*' 'etc/zsh/*')
 
-# `pull` copies these from your live system into the repo (relative to ~).
-PULL=(.config/hypr .config/quickshell .config/kitty .config/qutebrowser commands)
-PULL_ETC=(/etc/greetd)
-PULL_EXCLUDES=('*.sqlite*' '*/cache/*' '*/Cache/*' '*/sessions/*' '*history*' '*cookies*'
-               '*.log' '*.bak' '*.bak.*' '*~' '*/state' '*/qsettings/*' '*/webengine/*'
-               '*/blocked-hosts' '*/crash*' '*/quickmarks' '*/bookmarks/*')
+# the settings app must be in the repo (checked before every install)
+SETTINGS_DIR="home/.config/quickshell/settings"
+SETTINGS_FILES=(shell.qml Theme.qml HudButton.qml HudToggle.qml HudSlider.qml NavItem.qml SectionLabel.qml Stepper.qml
+                CutFrame.qml DecryptText.qml PageDisplay.qml PageNetwork.qml PageAudio.qml PageWallpaper.qml PageEffects.qml
+                sounds/vol.wav)
 
-YES=0
-SKIP_PULL=0
+# binaries the rice calls  ->  package that provides them   (a|b = first available, aur:x = AUR)
+# a line is only used when the configs in the repo mention the binary and it is missing on this machine
+DEP_MAP=(
+  "inotifywait|inotify-tools" "playerctl|playerctl" "brightnessctl|brightnessctl" "wpctl|wireplumber"
+  "pw-play|pipewire" "pw-record|pipewire" "pactl|pipewire-pulse" "grim|grim" "slurp|slurp"
+  "wl-copy|wl-clipboard" "wl-paste|wl-clipboard" "swaybg|swaybg" "thunar|thunar" "firefox|firefox"
+  "kitty|kitty" "waybar|waybar" "rofi|rofi-wayland|rofi" "fastfetch|fastfetch" "iwctl|iwd"
+  "nmcli|networkmanager" "bluetoothctl|bluez-utils" "jq|jq" "curl|curl" "git|git" "unzip|unzip"
+  "cliphist|cliphist" "wtype|wtype" "btop|btop" "cava|cava" "pavucontrol|pavucontrol" "nvim|neovim"
+  "fzf|fzf" "eza|eza" "bat|bat" "zoxide|zoxide" "starship|starship" "hyprlock|hyprlock"
+  "hypridle|hypridle" "hyprpicker|hyprpicker" "dunst|dunst" "mako|mako" "swaync|swaync"
+  "wlogout|wlogout" "qt6ct|qt6ct" "nwg-look|nwg-look" "ffmpeg|ffmpeg" "mpv|mpv" "mpvpaper|aur:mpvpaper"
+)
+# font name used in the configs  ->  package (bundled = shipped in the repo)
+FONT_MAP=(
+  "Rajdhani|bundled" "JetBrainsMono|ttf-jetbrains-mono-nerd" "JetBrains Mono|ttf-jetbrains-mono-nerd"
+  "FiraCode|ttf-firacode-nerd" "Fira Code|ttf-firacode-nerd" "Font Awesome|ttf-font-awesome"
+  "Symbols Nerd|ttf-nerd-fonts-symbols" "Noto Color Emoji|noto-fonts-emoji" "Iosevka|ttf-iosevka-nerd"
+  "CaskaydiaCove|ttf-cascadia-code-nerd"
+)
+# binaries that must exist after install (doctor / final check)
+REQUIRED=(hyprctl quickshell waybar kitty swaybg brightnessctl wpctl pw-play pw-record iwctl playerctl grim slurp wl-copy)
+
+YES=0; DEPS=1; SKIP_PULL=0
+FAILED=()
+NATIVE=(); AUR=()
+SYNC_LIST=""; AUR_HELPER=""; SUDO_KEEPALIVE=""; BACKUP_DIR=""; REHOME=0; FILESDB=0; READONLY=0
+[[ $HOME != "$OLD_HOME" ]] && REHOME=1
 
 # ================================================================== UI ====
-# Netrunner theme: dark-red HUD windows, yellow accents, datamosh glitches.
-# Animations only run on a real terminal. --fast, NO_ANIM=1 or NO_COLOR=1 turn them off.
 if [[ -t 1 && -z ${NO_COLOR:-} ]]; then FANCY=1; else FANCY=0; fi
-ANIM=$FANCY; [[ -n ${NO_ANIM:-} ]] && ANIM=0
-EL=''; CR=''; if ((FANCY)); then EL=$'\e[K'; CR=$'\r\e[K'; fi   # erase-line codes (empty when piped)
-C_R='38;5;196'    # alert red
-C_R2='38;5;124'   # dark red (HUD borders)
-C_P='38;5;204'    # neon pink-red
-C_Y='38;5;226'    # warning yellow (the little crosses)
-C_W='38;5;231'    # white flash
-C_T='38;5;252'    # panel text grey
-C_D='38;5;240'    # dim grey
-C_OK='38;5;114'   # muted green for success
-C_C=$C_P; C_M=$C_R; C_G=$C_OK     # names used elsewhere in the script
-W=66              # panel width
-GLY=(▓ ▒ ░ █ ▌ ▐ ╳ ┼ ╬ 0 1 A F 7 '#' '%' '&' '@' '/')
-BAR=(▏ ▎ ▍ ▌ ▋ ▊ █)
+ANIM=$FANCY
+[[ -n ${NO_ANIM:-} ]] && ANIM=0
+CR=''; if ((FANCY)); then CR=$'\r\e[K'; fi
+C_R='38;5;196'; C_R2='38;5;124'; C_P='38;5;204'; C_Y='38;5;226'; C_W='38;5;231'; C_T='38;5;252'; C_D='38;5;240'
+W=68
+GLY=(▓ ▒ ░ █ ▌ ▐ ╳ ┼ 0 1 A F 7 '#' '%' '&' '@')
 
 c() { if ((FANCY)); then printf '\e[%sm%s\e[0m' "$1" "$2"; else printf '%s' "$2"; fi; }
 info() { echo "  $(c "$C_R" '>>') $*"; }
 ok()   { echo "  $(c "$C_D" '[') $(c "1;$C_Y" 'OK') $(c "$C_D" ']') $*"; }
-warn() { ((FANCY)) && printf '\r\e[K' >&2 || true; echo "  $(c "$C_D" '[') $(c "1;$C_P" '!!') $(c "$C_D" ']') $*" >&2; }
-die()  { show_cursor; echo "  $(c "$C_D" '[') $(c "1;$C_R" 'FAIL') $(c "$C_D" ']') $*" >&2; exit 1; }
-hide_cursor() { ((FANCY)) && printf '\e[?25l' || true; }
-show_cursor() { ((FANCY)) && printf '\e[?25h' || true; }
+warn() { echo "${CR}  $(c "$C_D" '[') $(c "1;$C_P" '!!') $(c "$C_D" ']') $*" >&2; }
+die()  { show_cursor; echo "${CR}  $(c "$C_D" '[') $(c "1;$C_R" 'FAIL') $(c "$C_D" ']') $*" >&2; exit 1; }
+hide_cursor() { if ((FANCY)); then printf '\e[?25l'; fi; }
+show_cursor() { if ((FANCY)); then printf '\e[?25h'; fi; }
+rep() { local s="" i; for ((i = 0; i < $2; i++)); do s+=$1; done; printf '%s' "$s"; }
+tilde() { printf '%s' "${1/#$HOME/\~}"; }
 
-rep() { local s="" i; for ((i=0;i<$2;i++)); do s+=$1; done; printf '%s' "$s"; }
-
-glitch() { # glitch <text> <percent>  -> text with some characters corrupted
+glitch() { # glitch <text> <percent>
   local t=$1 p=$2 out="" i ch
-  for ((i=0; i<${#t}; i++)); do
+  for ((i = 0; i < ${#t}; i++)); do
     ch=${t:i:1}
-    if [[ $ch != ' ' ]] && ((RANDOM%100 < p)); then out+=${GLY[RANDOM%${#GLY[@]}]}; else out+=$ch; fi
+    if [[ $ch != ' ' ]] && ((RANDOM % 100 < p)); then out+=${GLY[RANDOM % ${#GLY[@]}]}; else out+=$ch; fi
   done
   printf '%s' "$out"
 }
-hexline() {
-  local o _; o=$(printf '0x%04X ' $((RANDOM%65536)))
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do o+=$(printf ' %02X' $((RANDOM%256))); done
-  printf '%s' "$o"
-}
-flash() { # flash <text> <colour>  -> decrypt-in-place effect
-  local p
-  if ((ANIM)); then
-    for p in 90 65 40 15; do printf '\r\e[K  %s %s' "$(c "$C_R" '▌▌')" "$(c "1;$2" "$(glitch "$1" "$p")")"; sleep 0.04; done
-  fi
-  printf '%s  %s %s\n' "$CR" "$(c "$C_R" '▌▌')" "$(c "1;$2" "$1")"
-}
 
-logo() {
-  local rows=('╔═╗╔╦╗╔═╗╔═╗╦═╗╦ ╦╔╗╔╔╗╔╔═╗╦═╗'
-              '║╣  ║║║ ╦║╣ ╠╦╝║ ║║║║║║║║╣ ╠╦╝'
-              '╚═╝═╩╝╚═╝╚═╝╩╚═╚═╝╝╚╝╝╚╝╚═╝╩╚═')
-  local f r off p line col
+banner() {
+  local rows=('╔═╗╔╦╗╔═╗╔═╗╦═╗╦ ╦╔╗╔╔╗╔╔═╗╦═╗' '║╣  ║║║ ╦║╣ ╠╦╝║ ║║║║║║║║╣ ╠╦╝' '╚═╝═╩╝╚═╝╚═╝╩╚═╚═╝╝╚╝╝╚╝╚═╝╩╚═') r f
+  echo
   if ((ANIM)); then
     hide_cursor
-    for f in 1 2 3 4 5 6 7; do
-      for r in 0 1 2; do
-        p=$(( (7-f)*6 )); off=0; col="1;$C_R"
-        if ((f < 6 && RANDOM%100 < 55)); then off=$((RANDOM%9)); fi
-        if ((f < 5 && RANDOM%100 < 20)); then col="1;$C_W"; fi
-        line=$(glitch "${rows[r]}" "$p")
-        printf '\e[K  %*s%s\n' "$off" '' "$(c "$col" "$line")"
-      done
-      printf '\e[3A'; sleep 0.07
+    for f in 70 45 20; do
+      for r in 0 1 2; do printf '\e[K  %s\n' "$(c "1;$C_R" "$(glitch "${rows[r]}" "$f")")"; done
+      printf '\e[3A'; sleep 0.06
     done
     show_cursor
   fi
-  for r in 0 1 2; do printf '%s  %s\n' "$EL" "$(c "1;$C_R" "${rows[r]}")"; done
-}
-
-boot() {
-  local s i
-  if ((ANIM)); then
-    for i in 1 2 3 4 5; do printf '  %s\n' "$(c "$C_D" "$(hexline)")"; sleep 0.025; done
-    for s in "scanning NETWATCH relay" "bypassing ICE layer 1/3" "bypassing ICE layer 2/3" "bypassing ICE layer 3/3" "loading daemon injector"; do
-      printf '  %s %s %s' "$(c "$C_R" '>>')" "$s" "$(c "$C_D" "$(rep '.' $((34-${#s})))")"
-      sleep 0.09
-      printf ' %s\n' "$(c "1;$C_Y" '[ OK ]')"
-    done
-    flash "ACCESS GRANTED" "$C_Y"
-  fi
+  for r in 0 1 2; do printf '%s  %s\n' "$CR" "$(c "1;$C_R" "${rows[r]}")"; done
+  echo "  $(c "$C_Y" '✚') $(c "1;$C_T" 'DOTFILES BREACH PROTOCOL') $(c "$C_D" '// hyprland · quickshell · settings app · greetd')"
+  echo
   info "operator  ${USER:-$(id -un)}@${HOSTNAME:-node}"
   info "payload   $(tilde "$REPO")"
-}
-
-banner() {
-  ((ANIM)) && printf '\e[2J\e[H' || true
-  echo
-  logo
-  echo "  $(c "$C_Y" '✚') $(c "1;$C_T" 'DOTFILES BREACH PROTOCOL') $(c "$C_D" '// hyprland · quickshell · kitty · greetd')"
-  echo
-  boot
   echo
 }
 
@@ -147,56 +119,43 @@ section() {
   local t=${1^^} p
   echo
   if ((ANIM)); then
-    for p in 90 65 40 15; do printf '\r\e[K  %s %s' "$(c "$C_R" '▌▌')" "$(c "1;$C_W" "$(glitch "$t" "$p")")"; sleep 0.03; done
+    for p in 80 50 20; do printf '\r\e[K  %s %s' "$(c "$C_R" '▌▌')" "$(c "1;$C_W" "$(glitch "$t" "$p")")"; sleep 0.03; done
   fi
-  printf '%s  %s %s %s%s\n' "$CR" "$(c "$C_R" '▌▌')" "$(c "1;$C_W" "$t")" "$(c "$C_R2" '▓▒░')" "$(c "$C_D" "$(rep '─' $((W-12-${#t})))")"
+  printf '%s  %s %s %s\n' "$CR" "$(c "$C_R" '▌▌')" "$(c "1;$C_W" "$t")" "$(c "$C_D" "$(rep '─' $((W - 6 - ${#t})))")"
 }
 
-# panel "Title" line1 line2 ...   (plain text lines only) - a red HUD window
-panel() {
-  local title=$1; shift
-  local inner=$((W-4)) line hex fill bc="" i nbc=18
-  ((${#title} > W-24)) && title="${title:0:$((W-25))}…"
-  hex=$(printf '0x%04X' $((RANDOM%65536)))
-  fill=$((W-18-${#title}))
-  printf '  %s%s%s%s%s%s%s\n' "$(c "$C_R2" '┏━[ ')" "$(c "1;$C_R" "$title")" "$(c "$C_R2" " ]$(rep '━' "$fill")")" \
-         "$(c "$C_D" '[ ')" "$(c "$C_Y" "$hex")" "$(c "$C_D" ' ]')" "$(c "$C_R2" '━┓')"
+panel() { # panel "Title" line...
+  local title=$1 line inner=$((W - 4)); shift
+  printf '  %s%s%s\n' "$(c "$C_R2" '┏━[ ')" "$(c "1;$C_R" "$title")" "$(c "$C_R2" " ]$(rep '━' $((W - 7 - ${#title})))┓")"
   for line in "$@"; do
-    ((${#line} > inner)) && line="${line:0:$((inner-1))}…"
+    ((${#line} > inner)) && line="${line:0:$((inner - 1))}…"
     printf '  %s %s %s\n' "$(c "$C_R2" '┃')" "$(c "$C_T" "$(printf '%-*s' "$inner" "$line")")" "$(c "$C_R2" '┃')"
   done
-  for ((i=0;i<nbc;i++)); do bc+=${BAR[RANDOM%${#BAR[@]}]}; done
-  printf '  %s%s%s\n' "$(c "$C_R2" '┗━ ')" "$(c "$C_D" "$bc")" "$(c "$C_R2" " $(rep '━' $((W-5-nbc)))┛")"
+  printf '  %s\n' "$(c "$C_R2" "┗$(rep '━' $((W - 2)))┛")"
 }
 
-# bar current total label
-bar() {
-  local cur=$1 tot=$2 label=${3:-} wd=30 f pct i ff="" ee=""
+bar() { # bar current total label
+  local cur=$1 tot=$2 label=${3:-} wd=30 f i full="" empty=""
   ((FANCY)) || return 0
   ((tot > 0)) || tot=1
-  f=$((cur*wd/tot)); pct=$((cur*100/tot))
-  for ((i=0;i<wd;i++)); do
-    if ((i < f)); then
-      if ((RANDOM%14 == 0 && cur < tot)); then ff+=$'\e[38;5;231m'"${GLY[RANDOM%${#GLY[@]}]}"$'\e[38;5;196m'; else ff+='▰'; fi
-    else ee+='▱'; fi
-  done
-  ((${#label} > 24)) && label="…${label: -23}"
-  printf '\r\e[K  %s%s%s%s %s %3d%%  %s' "$(c "$C_R2" '▐')" "$(c "$C_R" "$ff")" "$(c "$C_D" "$ee")" "$(c "$C_R2" '▌')" \
-         "$(c "$C_Y" "$(printf '0x%02X' $((cur & 255)))")" "$pct" "$(c "$C_D" "$label")"
+  f=$((cur * wd / tot))
+  for ((i = 0; i < wd; i++)); do if ((i < f)); then full+='▰'; else empty+='▱'; fi; done
+  ((${#label} > 26)) && label="…${label: -25}"
+  printf '\r\e[K  %s%s%s%s %3d%%  %s' "$(c "$C_R2" '▐')" "$(c "$C_R" "$full")" "$(c "$C_D" "$empty")" "$(c "$C_R2" '▌')" \
+         $((cur * 100 / tot)) "$(c "$C_D" "$label")"
 }
-bar_done() { ((FANCY)) && printf '\r\e[K' || true; }
+bar_done() { if ((FANCY)); then printf '\r\e[K'; fi; }
 
-# spin "label" cmd args...   (runs cmd in background with a spinner; rc!=0 => warning, not fatal)
-spin() {
+spin() { # spin "label" cmd...   (always returns 0; warns on failure)
   local label=$1; shift
-  if ((!FANCY)); then info "$label"; "$@" && return 0; warn "$label: finished with warnings"; return 0; fi
-  local fr=('▰▱▱▱▱' '▱▰▱▱▱' '▱▱▰▱▱' '▱▱▱▰▱' '▱▱▱▱▰' '▱▱▱▰▱' '▱▱▰▱▱' '▱▰▱▱▱') i=0 pid rc=0 shown
+  if ((!FANCY)); then
+    info "$label"; "$@" || warn "$label: finished with warnings"; return 0
+  fi
+  local fr=('▰▱▱▱▱' '▱▰▱▱▱' '▱▱▰▱▱' '▱▱▱▰▱' '▱▱▱▱▰' '▱▱▱▰▱' '▱▱▰▱▱' '▱▰▱▱▱') i=0 pid rc=0
   hide_cursor
   "$@" & pid=$!
   while kill -0 "$pid" 2>/dev/null; do
-    shown=$label; ((RANDOM%6 == 0)) && shown=$(glitch "$label" 7)
-    printf '\r\e[K  %s %s' "$(c "$C_R" "${fr[i%8]}")" "$shown"
-    i=$((i+1)); sleep 0.08
+    printf '\r\e[K  %s %s' "$(c "$C_R" "${fr[i % 8]}")" "$label"; i=$((i + 1)); sleep 0.08
   done
   wait "$pid" || rc=$?
   printf '\r\e[K'; show_cursor
@@ -205,90 +164,275 @@ spin() {
 }
 
 confirm() {
-  [[ $YES == 1 ]] && return 0
+  if ((YES)); then return 0; fi
   local a
   read -rp "  $(c "$C_D" '[') $(c "1;$C_Y" 'AUTHORIZE') $(c "$C_D" ']') $1 $(c "$C_D" '[y/N]') " a || return 1
   [[ $a =~ ^[Yy]$ ]]
 }
 
-SUDO_KEEPALIVE=""
 need_sudo() {
-  info "elevating privileges (sudo) for system files"
+  [[ -n $SUDO_KEEPALIVE ]] && return 0
+  command -v sudo >/dev/null || die "sudo is not installed (install it as root: pacman -S sudo)"
+  info "elevating privileges (sudo)"
   sudo -v || die "sudo failed"
   ( while true; do sudo -n true 2>/dev/null; sleep 50; kill -0 "$$" 2>/dev/null || exit; done ) &
   SUDO_KEEPALIVE=$!
 }
-cleanup() { show_cursor; [[ -n $SUDO_KEEPALIVE ]] && kill "$SUDO_KEEPALIVE" 2>/dev/null || true; }
+cleanup() {
+  show_cursor
+  if [[ -n $SUDO_KEEPALIVE ]]; then kill "$SUDO_KEEPALIVE" 2>/dev/null || true; fi
+  if [[ -n $SYNC_LIST ]]; then rm -f "$SYNC_LIST"; fi
+}
 trap cleanup EXIT
 trap 'echo; exit 130' INT
+trap 'show_cursor; echo "  [FAIL] unexpected error at line $LINENO: $BASH_COMMAND" >&2' ERR
 
-# ------------------------------------------------------------ menu ---------
-MENU_CHOICE=""
-menu() {
-  local items labels sel=0 key k2 i n
-  if is_installed; then
-    items=(update uninstall pull status quit)
-    labels=("UPDATE      patch daemons to the latest version" "UNINSTALL   purge daemons, restore old setup" "PULL        exfiltrate live configs into repo" "STATUS      node + backup info" "QUIT        jack out")
-  else
-    items=(install pull status quit)
-    labels=("INSTALL     back up build & upload daemons" "PULL        exfiltrate live configs into repo" "STATUS      node + backup info" "QUIT        jack out")
-  fi
-  n=${#items[@]}
-  echo "  $(c "$C_D" '[') $(c "1;$C_R" 'SELECT PROTOCOL') $(c "$C_D" ']')  $(c "$C_D" '↑/↓ or j/k · enter · q')"; echo
-  hide_cursor
-  while true; do
-    for i in "${!items[@]}"; do
-      if ((i == sel)); then printf '\e[K  %s %s\n' "$(c "$C_R" '▶')" "$(c "1;38;5;16;48;5;196" " 0x0$((i+1))  ${labels[i]} ")"
-      else printf '\e[K     %s  %s\n' "$(c "$C_D" "0x0$((i+1))")" "$(c "$C_T" "${labels[i]}")"; fi
-    done
-    IFS= read -rsn1 key || key=q
-    if [[ $key == $'\e' ]]; then k2=""; read -rsn2 -t 0.05 k2 || true; key=$k2; fi
-    case $key in
-      '[A'|k) sel=$(( (sel + n - 1) % n )) ;;
-      '[B'|j) sel=$(( (sel + 1) % n )) ;;
-      q|Q) MENU_CHOICE=quit; break ;;
-      '') MENU_CHOICE=${items[sel]}; break ;;
-    esac
-    printf '\e[%dA' "$n"
-  done
-  show_cursor
-}
-
-matches() { local p=$1; shift; local e; for e in "$@"; do [[ $p == $e ]] && return 0; done; return 1; }
+# ================================================================ helpers ===
+# shellcheck disable=SC2053   # glob match is intended
+matches() { local p=$1 e; shift; for e in "$@"; do [[ $p == $e ]] && return 0; done; return 1; }
 excluded() { matches "$1" "${EXCLUDES[@]}"; }
 is_installed() { [[ -f $MANIFEST ]]; }
-tilde() { local p=$1; printf '%s' "${p/#$HOME/~}"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+is_text() { grep -Iq . "$1" 2>/dev/null; }
 
-# ---------------------------------------------------------------- backup ---
+run_as() { local kind=$1; shift; if [[ $kind == root ]]; then sudo "$@"; else "$@"; fi; }
+
+needs_rehome() { ((REHOME)) && is_text "$1" && grep -qF "$OLD_HOME" "$1"; }
+
+put_file() { # put_file <home|root> <src> <dest>
+  local kind=$1 src=$2 dest=$3
+  run_as "$kind" mkdir -p "$(dirname "$dest")"
+  run_as "$kind" cp -a --remove-destination "$src" "$dest"
+  if needs_rehome "$src"; then run_as "$kind" sed -i "s|$OLD_HOME|$HOME|g" "$dest"; fi
+}
+
+same_file() { # same_file <src> <dest>   (compares the way put_file would write it)
+  if needs_rehome "$1"; then cmp -s <(sed "s|$OLD_HOME|$HOME|g" "$1") "$2"; else cmp -s "$1" "$2"; fi
+}
+
+prune_dirs() { # remove now-empty parent dirs after deleting a file
+  local kind=$1 d; d=$(dirname "$2")
+  if [[ $kind == home ]]; then
+    while [[ $d != "$HOME" && $d != / ]] && rmdir "$d" 2>/dev/null; do d=$(dirname "$d"); done
+  else
+    while [[ $d != / && $d != /etc && $d != /usr ]] && sudo rmdir "$d" 2>/dev/null; do d=$(dirname "$d"); done
+  fi
+}
+
+read_list() { # read_list <file>  -> entries without comments / blank lines
+  [[ -f $1 ]] || return 0
+  sed -E 's/#.*//; s/^[[:space:]]+//; s/[[:space:]]+$//' "$1" | grep -v '^$' || true
+}
+
+font_present() { local out; out=$(fc-list 2>/dev/null || true); grep -qiF -- "$1" <<< "$out"; }
+
+ensure_filesdb() { # pacman -F needs the files database; refreshing it needs sudo (skipped in read-only doctor)
+  ((FILESDB)) && return 0
+  ((READONLY)) && return 1
+  spin "Refreshing pacman file database" sudo pacman -Fy
+  FILESDB=1
+}
+
+wrap_rows() { fold -s -w $((W - 8)) <<< "$1"; }
+
+repo_mentions() { grep -rIqw --exclude-dir=.git -- "$1" "$REPO/home" "$REPO/etc" 2>/dev/null; }
+repo_mentions_fixed() { grep -rIqiF --exclude-dir=.git -- "$1" "$REPO/home" "$REPO/etc" 2>/dev/null; }
+
+# ================================================================ preflight =
+preflight() {
+  [[ -f /etc/arch-release ]] || die "this installer is for Arch Linux (no /etc/arch-release)"
+  have pacman || die "pacman not found"
+  if ! ping -c1 -W3 archlinux.org >/dev/null 2>&1 && ! curl -fsI --max-time 5 https://archlinux.org >/dev/null 2>&1; then
+    warn "no internet connection detected - package installs will fail"
+  fi
+}
+
+check_repo() { # the new settings app + the hyprland wiring must be in the repo
+  local f miss=() hl="$REPO/home/.config/hypr/hyprland.lua" an="$REPO/home/.config/hypr/animations.lua"
+  for f in "${SETTINGS_FILES[@]}"; do [[ -f $REPO/$SETTINGS_DIR/$f ]] || miss+=("$f"); done
+  if ((${#miss[@]})); then
+    warn "settings app incomplete in the repo - missing: ${miss[*]}"
+    warn "fix: extract the latest settings.tar.gz into ~/.config/quickshell, then run dotsync && dotpush"
+  else
+    ok "settings app is in the repo (${#SETTINGS_FILES[@]} files)"
+  fi
+  if [[ -f $hl ]]; then
+    grep -q 'qs -c settings' "$hl" || warn "hyprland.lua has no 'qs -c settings' autostart / keybind (SUPER+I) for the settings app"
+  else
+    warn "home/.config/hypr/hyprland.lua is not in the repo - run dotsync first"
+  fi
+  if [[ -f $an ]] && ! grep -q 'namespace *= *"settings"' "$an"; then
+    warn "animations.lua has no layer rule for namespace \"settings\" (the panel will double-animate)"
+  fi
+  return 0
+}
+
+# ============================================================== packages ====
+load_sync_list() {
+  [[ -n $SYNC_LIST ]] && rm -f "$SYNC_LIST"
+  SYNC_LIST=$(mktemp); pacman -Slq 2>/dev/null | sort -u > "$SYNC_LIST"
+}
+in_repos()  { grep -qxF -- "$1" "$SYNC_LIST"; }
+satisfied() { pacman -T "$1" >/dev/null 2>&1; }          # installed, or provided by something installed
+
+queue_entry() { # queue_entry "a|b" or "aur:x"  -> NATIVE / AUR (skips what is already installed)
+  local entry=$1 alt; local -a alts
+  if [[ $entry == aur:* ]]; then
+    entry=${entry#aur:}
+    satisfied "$entry" || AUR+=("$entry")
+    return 0
+  fi
+  IFS='|' read -ra alts <<< "$entry"
+  for alt in "${alts[@]}"; do satisfied "$alt" && return 0; done
+  for alt in "${alts[@]}"; do if in_repos "$alt"; then NATIVE+=("$alt"); return 0; fi; done
+  AUR+=("${alts[0]}")                                       # not in the official repos -> try the AUR
+}
+
+scan_deps() { # add packages for tools / fonts the configs use but this machine lacks
+  local row bin pkg name found=() have_fc=0
+  for row in "${DEP_MAP[@]}"; do
+    bin=${row%%|*}; pkg=${row#*|}
+    have "$bin" && continue
+    repo_mentions "$bin" || continue
+    found+=("$bin"); queue_entry "$pkg"
+  done
+  if have fc-list; then have_fc=1; fi
+  if ((have_fc)); then
+    for row in "${FONT_MAP[@]}"; do
+      name=${row%%|*}; pkg=${row#*|}
+      [[ $pkg == bundled ]] && continue
+      font_present "$name" && continue
+      repo_mentions_fixed "$name" || continue
+      found+=("font:$name"); queue_entry "$pkg"
+    done
+  fi
+  if ((${#found[@]})); then info "configs also use: ${found[*]}"; fi
+}
+
+scan_zsh_paths() { # files under /usr that .zshrc loads but are missing -> owning package via pacman -F
+  local rc="$REPO/home/.zshrc" p pkg
+  [[ -f $rc ]] || return 0
+  while IFS= read -r p; do
+    [[ -e $p ]] && continue
+    if ensure_filesdb; then
+      pkg=$(pacman -Fq "$p" 2>/dev/null | sed -n 1p || true)
+      if [[ -n $pkg ]]; then queue_entry "${pkg##*/}"; info ".zshrc loads $p -> ${pkg##*/}"
+      else warn ".zshrc loads $p but no package provides it"; fi
+    else
+      warn ".zshrc loads $p which is missing (run install to resolve the package)"
+    fi
+  done < <(grep -oE '/usr/share/[A-Za-z0-9._/+-]+\.(zsh|sh)' "$rc" | sort -u || true)
+  return 0
+}
+
+build_queue() {
+  NATIVE=(); AUR=()
+  local e
+  while IFS= read -r e; do [[ -n $e ]] && queue_entry "$e"; done < <(read_list "$REPO/packages.txt")
+  while IFS= read -r e; do [[ -n $e ]] && queue_entry "aur:$e"; done < <(read_list "$REPO/packages-aur.txt")
+  scan_deps
+  scan_zsh_paths
+  greeter_check
+  if ((${#NATIVE[@]})); then mapfile -t NATIVE < <(printf '%s\n' "${NATIVE[@]}" | awk '!s[$0]++'); fi
+  if ((${#AUR[@]}));    then mapfile -t AUR    < <(printf '%s\n' "${AUR[@]}"    | awk '!s[$0]++'); fi
+}
+
+ensure_aur_helper() {
+  AUR_HELPER=$(command -v paru || command -v yay || true)
+  [[ -n $AUR_HELPER ]] && return 0
+  info "no AUR helper found - building yay-bin"
+  local tmp; tmp=$(mktemp -d)
+  if git clone --depth 1 https://aur.archlinux.org/yay-bin.git "$tmp/yay-bin" \
+     && ( cd "$tmp/yay-bin" && makepkg -si --noconfirm ); then
+    AUR_HELPER=$(command -v yay || true)
+  fi
+  rm -rf "$tmp"
+  [[ -n $AUR_HELPER ]] || warn "could not set up an AUR helper - AUR packages will be skipped"
+}
+
+install_packages() { # install_packages [ask]
+  section "Toolchain // packages"
+  if [[ ${1:-} == ask ]]; then
+    confirm "Run a full system upgrade (pacman -Syu) and install missing packages?" || { warn "skipped packages"; return 0; }
+  fi
+  need_sudo
+  info "full system upgrade first (the only supported way to install on Arch)"
+  sudo pacman -Syu --noconfirm || die "pacman -Syu failed - fix that and re-run"
+  load_sync_list
+  build_queue
+
+  if ((${#NATIVE[@]} == 0 && ${#AUR[@]} == 0)); then ok "all packages already installed"; return 0; fi
+  local rows=() arows=() p
+  mapfile -t rows  < <(wrap_rows "official (${#NATIVE[@]}): ${NATIVE[*]:-none}")
+  mapfile -t arows < <(wrap_rows "AUR (${#AUR[@]}): ${AUR[*]:-none}")
+  rows+=("" "${arows[@]}")
+  panel "PACKAGE QUEUE" "${rows[@]}"
+  echo
+
+  if ((${#NATIVE[@]})); then
+    if sudo pacman -S --needed --noconfirm "${NATIVE[@]}"; then ok "official packages installed"
+    else
+      warn "bulk install failed - retrying one package at a time"
+      for p in "${NATIVE[@]}"; do sudo pacman -S --needed --noconfirm "$p" || FAILED+=("$p"); done
+    fi
+  fi
+  if ((${#AUR[@]})); then
+    ensure_aur_helper
+    if [[ -n $AUR_HELPER ]]; then
+      local flags=(-S --needed --noconfirm)
+      case ${AUR_HELPER##*/} in
+        paru) flags+=(--skipreview) ;;
+        *)    flags+=(--answerdiff None --answerclean None --removemake) ;;
+      esac
+      for p in "${AUR[@]}"; do "$AUR_HELPER" "${flags[@]}" "$p" || FAILED+=("aur:$p"); done
+    else
+      for p in "${AUR[@]}"; do FAILED+=("aur:$p"); done
+    fi
+  fi
+  return 0
+}
+
+# ================================================================== fonts ===
+fetch_rajdhani() { # fallback when the repo does not bundle the font
+  local dir="$HOME/.local/share/fonts/Rajdhani" w base=https://raw.githubusercontent.com/google/fonts/main/ofl/rajdhani
+  mkdir -p "$dir"
+  for w in Light Regular Medium SemiBold Bold; do curl -fsSL -o "$dir/Rajdhani-$w.ttf" "$base/Rajdhani-$w.ttf" || return 1; done
+}
+
+ensure_fonts() {
+  have fc-cache || return 0
+  fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
+  if repo_mentions_fixed Rajdhani && ! font_present Rajdhani; then
+    info "Rajdhani is not bundled in the repo - downloading it"
+    if fetch_rajdhani; then fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true; ok "Rajdhani installed"
+    else warn "could not download Rajdhani - the settings app and launcher will fall back to another font"; FAILED+=("font:Rajdhani"); fi
+  fi
+}
+
+# ================================================================== backup ==
 backup_one() { # backup_one <dest> <home|root>
   local dest=$1 kind=$2 t
   [[ -e $dest || -L $dest ]] || return 0
   if [[ $kind == home ]]; then t="$BACKUP_DIR/home/${dest#"$HOME"/}"; else t="$BACKUP_DIR/root/${dest#/}"; fi
   [[ -e $t || -L $t ]] && return 0
-  if [[ $kind == home ]]; then mkdir -p "$(dirname "$t")"; cp -a "$dest" "$t"
-  else sudo mkdir -p "$(dirname "$t")"; sudo cp -a "$dest" "$t"; fi
+  run_as "$kind" mkdir -p "$(dirname "$t")"
+  run_as "$kind" cp -a "$dest" "$t"
 }
 
 snap_user() {
-  tar -czf "$BACKUP_DIR/user-snapshot.tar.gz" -C "$HOME" \
-      --ignore-failed-read --warning=no-file-changed \
+  tar -czf "$BACKUP_DIR/user-snapshot.tar.gz" -C "$HOME" --ignore-failed-read --warning=no-file-changed \
       --exclude='.config/*/Cache' --exclude='.config/*/cache' --exclude='.config/*/Code Cache' \
       --exclude='.config/*/GPUCache' --exclude='.config/*/Service Worker' \
-      --exclude='.config/google-chrome' --exclude='.config/chromium' \
-      --exclude='.config/discord' --exclude='.config/Code' --exclude='.config/Slack' \
+      --exclude='.config/google-chrome' --exclude='.config/chromium' --exclude='.config/discord' \
       "$@" 2>/dev/null
 }
-snap_system() {
-  sudo tar -czf "$BACKUP_DIR/system-snapshot.tar.gz" -C / --ignore-failed-read "$@" 2>/dev/null
-}
+snap_system() { sudo tar -czf "$BACKUP_DIR/system-snapshot.tar.gz" -C / --ignore-failed-read "$@" 2>/dev/null; }
 snap_meta() {
   pacman -Qqen > "$BACKUP_DIR/pacman-explicit.txt" 2>/dev/null || true
   pacman -Qqem > "$BACKUP_DIR/pacman-aur.txt" 2>/dev/null || true
   systemctl list-unit-files --state=enabled --no-legend > "$BACKUP_DIR/systemd-system-enabled.txt" 2>/dev/null || true
   systemctl --user list-unit-files --state=enabled --no-legend > "$BACKUP_DIR/systemd-user-enabled.txt" 2>/dev/null || true
-  if command -v dconf >/dev/null; then dconf dump / > "$BACKUP_DIR/dconf.ini" 2>/dev/null || true; fi
-  if command -v gsettings >/dev/null; then gsettings list-recursively > "$BACKUP_DIR/gsettings.txt" 2>/dev/null || true; fi
-  if command -v hyprctl >/dev/null; then hyprctl version > "$BACKUP_DIR/hyprland-version.txt" 2>/dev/null || true; fi
+  if have dconf; then dconf dump / > "$BACKUP_DIR/dconf.ini" 2>/dev/null || true; fi
   return 0
 }
 
@@ -296,36 +440,25 @@ full_snapshot() {
   section "Trace buffer // backup"
   info "-> $(tilde "$BACKUP_DIR")"
   mkdir -p "$BACKUP_DIR"
-
-  local paths=() p
-  for p in .config .local/bin .local/share/fonts .local/share/icons .local/share/themes \
-           .local/share/applications .local/share/quickshell .local/share/color-schemes \
-           .local/share/qutebrowser commands Pictures pictures .icons .themes .fonts \
-           .bashrc .bash_profile .bash_login .profile .zshrc .zprofile .zshenv \
-           .gtkrc-2.0 .Xresources .XCompose .inputrc .gitconfig .tmux.conf; do
+  local paths=() rpaths=() p
+  for p in .config .local/bin .local/share/fonts .local/share/icons .local/share/themes .local/share/applications \
+           commands .icons .themes .zshrc .zprofile .zshenv .bashrc .bash_profile .profile .gtkrc-2.0 .gitconfig; do
     [[ -e $HOME/$p || -L $HOME/$p ]] && paths+=("$p")
   done
-  spin "Archiving user files (~/.config, shell rc, themes...)" snap_user "${paths[@]}"
-
-  local rpaths=()
-  for p in /etc/greetd /etc/sddm.conf /etc/sddm.conf.d /etc/environment /etc/xdg \
-           /etc/systemd/system /etc/udev/rules.d /etc/modprobe.d /etc/vconsole.conf \
-           /etc/fonts /etc/gtk-3.0 /etc/zsh /usr/share/sddm/themes /usr/share/wayland-sessions /usr/local/bin; do
+  spin "Archiving user files (~/.config, shell rc, fonts...)" snap_user "${paths[@]}"
+  for p in /etc/greetd /etc/environment /etc/xdg /etc/systemd/system /etc/udev/rules.d /etc/iwd /usr/local/bin; do
     [[ -e $p ]] && rpaths+=("${p#/}")
   done
-  if ((${#rpaths[@]})); then
-    spin "Archiving system files (greetd, systemd units...)" snap_system "${rpaths[@]}"
-  fi
-  spin "Recording packages, services & dconf state" snap_meta
+  if ((${#rpaths[@]})); then spin "Archiving system files (greetd, systemd units...)" snap_system "${rpaths[@]}"; fi
+  spin "Recording packages, services and dconf state" snap_meta
 }
 
-# --------------------------------------------------------------- install ---
-collect() { # prints "kind<TAB>src<TAB>dest"
+# ================================================================== install =
+collect() { # prints  kind <TAB> src <TAB> dest
   local f rel
   if [[ -d $REPO/home ]]; then
     while IFS= read -r -d '' f; do
       rel=${f#"$REPO"/home/}
-      [[ $rel == .bashrc ]] && continue
       excluded "home/$rel" && continue
       printf 'home\t%s\t%s\n' "$f" "$HOME/$rel"
     done < <(find "$REPO/home" \( -type f -o -type l \) -print0)
@@ -339,25 +472,123 @@ collect() { # prints "kind<TAB>src<TAB>dest"
   fi
 }
 
+greeter_check() { # make sure the program greetd launches is installed
+  local cfg="$REPO/etc/greetd/config.toml" cmd tok pkg prev="" toks=()
+  [[ -f $cfg ]] || return 0
+  cmd=$(sed -nE 's/^[[:space:]]*command[[:space:]]*=[[:space:]]*"(.*)"[[:space:]]*$/\1/p' "$cfg" | sed -n 1p || true)
+  [[ -n $cmd ]] || return 0
+  for tok in $cmd; do
+    if [[ -z $prev || $prev == -- || $prev == --cmd ]] && [[ $tok != -* ]]; then toks+=("$tok"); fi
+    prev=$tok
+  done
+  for tok in "${toks[@]}"; do
+    tok=${tok##*/}
+    have "$tok" && continue
+    [[ " ${NATIVE[*]} " == *" ${tok,,} "* ]] && continue      # already queued (e.g. Hyprland -> hyprland)
+    info "greetd launches '$tok' but it is not installed"
+    if ensure_filesdb; then
+      pkg=$(pacman -Fq "/usr/bin/$tok" 2>/dev/null | sed -n 1p || true)
+      if [[ -n $pkg ]]; then queue_entry "${pkg##*/}"; else warn "no package found for '$tok' - install your greeter by hand"; fi
+    fi
+  done
+  return 0
+}
+
+enable_services() {
+  section "Services"
+  if [[ -d /etc/greetd ]] && have greetd; then
+    if confirm "Enable greetd as the login screen (replaces any other display manager)?"; then
+      sudo systemctl enable -f greetd.service && ok "greetd enabled (takes effect on next boot)" || warn "could not enable greetd"
+    fi
+  fi
+  if have iwctl; then
+    if systemctl is-active --quiet NetworkManager wpa_supplicant 2>/dev/null; then
+      warn "NetworkManager/wpa_supplicant is running - the settings Wi-Fi page talks to iwd, so it will stay empty until you switch"
+    elif ! systemctl is-enabled --quiet iwd 2>/dev/null; then
+      sudo systemctl enable --now iwd.service && ok "iwd enabled" || warn "could not enable iwd"
+      warn "iwd needs DHCP: set EnableNetworkConfiguration=true under [General] in /etc/iwd/main.conf"
+    fi
+  fi
+  if [[ -f $HOME/.config/systemd/user/watchcmds.service ]]; then
+    systemctl --user daemon-reload 2>/dev/null || true
+    if systemctl --user enable --now watchcmds.service 2>/dev/null; then ok "watchcmds user service enabled"
+    else warn "run after login:  systemctl --user enable --now watchcmds.service"; fi
+  fi
+  local groups; groups=$(id -nG)
+  if ! grep -qw video <<< "$groups"; then
+    sudo usermod -aG video "$USER" && ok "added $USER to the video group (brightness control; log out/in)" || true
+  fi
+  local shell; shell=$(getent passwd "$USER" | cut -d: -f7)
+  if [[ -f $HOME/.zshrc ]] && have zsh && [[ $shell != */zsh ]] && confirm "Make zsh your login shell?"; then
+    sudo chsh -s "$(command -v zsh)" "$USER" && ok "login shell -> zsh" || warn "chsh failed"
+  fi
+  return 0
+}
+
+check_sources() { # files the installed .zshrc sources that do not exist
+  local rc="$HOME/.zshrc" line f
+  [[ -f $rc ]] || return 0
+  while IFS= read -r line; do
+    f=$(sed -E 's/^[[:space:]]*(source|\.)[[:space:]]+//; s/[[:space:]]*(#.*)?$//; s/^["'\'']//; s/["'\'']$//' <<< "$line")
+    f=${f/#\~/$HOME}; f=${f//\$HOME/$HOME}; f=${f//\$\{HOME\}/$HOME}
+    [[ $f == /* && ! -e $f ]] && warn ".zshrc sources $f, which does not exist on this machine"
+  done < <(grep -E '^[[:space:]]*(source|\.)[[:space:]]+' "$rc" || true)
+  return 0
+}
+
+final_check() {
+  section "Verification"
+  local b missing=() f
+  for b in "${REQUIRED[@]}"; do have "$b" || missing+=("$b"); done
+  have Hyprland || have hyprland || missing+=("hyprland")
+  if ((${#missing[@]})); then warn "missing programs: ${missing[*]}"; else ok "all required programs are on PATH"; fi
+  local s="$HOME/.config/quickshell/settings" q miss=()
+  for f in "${SETTINGS_FILES[@]}"; do [[ -f $s/$f ]] || miss+=("$f"); done
+  if ((${#miss[@]})); then warn "settings app is missing files: ${miss[*]}"; else ok "settings app installed  (SUPER+I, or: qs -c settings ipc call settings toggle)"; fi
+  for q in launcher notifs sparks; do
+    [[ -f $HOME/.config/quickshell/$q/shell.qml ]] || warn "quickshell config '$q' has no shell.qml (hyprland.lua may start it)"
+  done
+  if have fc-list; then
+    if font_present Rajdhani; then ok "Rajdhani font found"; else warn "Rajdhani font not found"; fi
+  fi
+  check_sources
+  return 0
+}
+
+do_doctor() {
+  section "Doctor // read-only check"
+  READONLY=1
+  preflight
+  check_repo
+  load_sync_list
+  if [[ ! -s $SYNC_LIST ]]; then warn "pacman's package database is empty - run: sudo pacman -Sy   (results below are incomplete)"; fi
+  build_queue
+  if ((${#NATIVE[@]} + ${#AUR[@]})); then
+    warn "not installed:  official: ${NATIVE[*]:-none}   AUR: ${AUR[*]:-none}"
+  else
+    ok "all packages from the lists and configs are present"
+  fi
+  final_check
+}
+
 do_install() {
   section "Breach protocol // install"
-  [[ -f $REPO/home/.config/hypr/hyprland.lua ]] \
-    || warn "home/.config/hypr/hyprland.lua is not in the repo yet - run './install.sh pull' first"
-  local plan=() line kind src dest
+  preflight
+  check_repo
+  local plan=() line kind src dest rows=() shown=0 max=16
   mapfile -t plan < <(collect)
-  ((${#plan[@]})) || [[ -f $REPO/home/.bashrc ]] || die "nothing to install - run this from the repo root"
-
-  local rows=() shown=0 max=18
+  ((${#plan[@]})) || die "nothing to install - run this from the repo root"
   for line in "${plan[@]}"; do
     IFS=$'\t' read -r kind src dest <<< "$line"
-    ((shown++ < max)) && rows+=("$( [[ $kind == root ]] && echo '⚡ sys ' || echo '▸ home')  $(tilde "$dest")")
+    if ((shown < max)); then rows+=("$([[ $kind == root ]] && echo 'sys ' || echo 'home')  $(tilde "$dest")"); fi
+    shown=$((shown + 1))
   done
-  ((${#plan[@]} > max)) && rows+=("… and $((${#plan[@]}-max)) more files")
-  [[ -f $REPO/home/.bashrc ]] && rows+=("▸ home  ~/.bashrc  (managed block appended)")
-  [[ -f $REPO/extras/dconf.ini ]] && rows+=("◆ dconf  extras/dconf.ini  (asked separately)")
+  if ((${#plan[@]} > max)); then rows+=("... and $((${#plan[@]} - max)) more files"); fi
+  if ((REHOME)); then rows+=("" "paths: $OLD_HOME -> $HOME inside installed configs"); fi
+  ((DEPS)) && rows+=("" "packages: packages.txt, packages-aur.txt + config scan")
   panel "PAYLOAD // ${#plan[@]} files" "${rows[@]}"
   echo
-  confirm "Install the above? Your current build gets backed up first." || die "aborted"
+  confirm "Install? Your current setup is backed up first." || die "aborted"
 
   need_sudo
   BACKUP_DIR="$BACKUP_ROOT/$(date +%Y%m%d-%H%M%S)"
@@ -365,55 +596,121 @@ do_install() {
   mkdir -p "$STATE_DIR"; : > "$MANIFEST"
   echo "BACKUP_DIR=$BACKUP_DIR" > "$META"
 
+  if ((DEPS)); then install_packages; fi
+
   section "Uploading daemons"
   local i=0 total=${#plan[@]}
   for line in "${plan[@]}"; do
     IFS=$'\t' read -r kind src dest <<< "$line"
-    [[ -n $kind ]] || continue
     backup_one "$dest" "$kind"
-    if [[ $kind == home ]]; then
-      mkdir -p "$(dirname "$dest")"; cp -a --remove-destination "$src" "$dest"
-    else
-      sudo mkdir -p "$(dirname "$dest")"; sudo cp -a --remove-destination "$src" "$dest"
-    fi
+    put_file "$kind" "$src" "$dest"
     printf '%s\t%s\n' "$kind" "$dest" >> "$MANIFEST"
-    i=$((i+1)); bar "$i" "$total" "$(basename "$dest")"
+    i=$((i + 1)); bar "$i" "$total" "$(basename "$dest")"
   done
   bar_done
   ok "Copied $total files"
+  if [[ -d $HOME/commands ]]; then chmod +x "$HOME"/commands/* 2>/dev/null || true; fi
 
-  if [[ -f $REPO/home/.bashrc ]]; then
-    backup_one "$HOME/.bashrc" home
-    touch "$HOME/.bashrc"
-    { echo "$MARK_BEGIN"; cat "$REPO/home/.bashrc"; echo "$MARK_END"; } >> "$HOME/.bashrc"
-    echo "bashrc" >> "$MANIFEST"
-    ok "Appended managed block to ~/.bashrc"
-  fi
+  if ((DEPS)); then ensure_fonts; fi
 
-  [[ -d $HOME/commands ]] && chmod +x "$HOME"/commands/* 2>/dev/null || true
-
-  if [[ -f $REPO/extras/dconf.ini ]] && command -v dconf >/dev/null \
-     && confirm "Load extras/dconf.ini into dconf (GTK/theme settings)?"; then
+  if [[ -f $REPO/extras/dconf.ini ]] && have dconf && confirm "Load extras/dconf.ini (GTK / theme settings)?"; then
     if dconf load / < "$REPO/extras/dconf.ini"; then echo "dconf" >> "$MANIFEST"; ok "dconf settings loaded"; else warn "dconf load failed"; fi
   fi
 
-  if [[ -f $REPO/packages.txt ]] && confirm "Install packages from packages.txt?"; then
-    section "Fetching toolchain // packages"
-    local pm=(sudo pacman -S --needed --noconfirm); command -v yay >/dev/null && pm=(yay -S --needed --noconfirm)
-    grep -vE '^\s*(#|$)' "$REPO/packages.txt" | xargs "${pm[@]}" || warn "some packages failed"
-  fi
+  if ((DEPS)); then enable_services; fi
+  final_check
 
   echo
+  local fail_rows=()
+  if ((${#FAILED[@]})); then fail_rows=("Failed (install by hand): ${FAILED[*]}" ""); fi
   panel "BREACH SUCCESSFUL" \
-    "Files:   $total" \
-    "Backup:  $(tilde "$BACKUP_DIR")" \
-    "" \
-    "Reload:  hyprctl reload" \
-    "Log out/in for greetd + shell changes" \
-    "Run ./install.sh again to uninstall & restore"
+    "Files:   $total" "Backup:  $(tilde "$BACKUP_DIR")" "" "${fail_rows[@]}" \
+    "Reboot (or log out/in) so greetd, groups and shell apply." \
+    "Settings app: SUPER+I    Re-run ./install.sh to uninstall."
 }
 
-# ------------------------------------------------------------- uninstall ---
+# ================================================================= update ===
+do_update() {
+  section "Patch protocol // update"
+  is_installed || die "not installed yet - run './install.sh install' first"
+  # shellcheck disable=SC1090
+  source "$META"
+  [[ -d ${BACKUP_DIR:-} ]] || die "backup dir ${BACKUP_DIR:-?} is gone - uninstall, then install again"
+
+  if [[ $SKIP_PULL != 1 && -d $REPO/.git ]] && have git && confirm "Fetch the latest version from git first?"; then
+    git -C "$REPO" pull --rebase --autostash || die "git pull failed (conflicts in the repo?)"
+    local args=(update --skip-pull); ((YES)) && args+=(--yes); ((DEPS)) || args+=(--no-deps)
+    exec bash "$REPO/install.sh" "${args[@]}"
+  fi
+  check_repo
+
+  local plan=() line kind src dest add=() chg=() rem=() rows=()
+  mapfile -t plan < <(collect)
+  declare -A want=()
+  for line in "${plan[@]}"; do
+    IFS=$'\t' read -r kind src dest <<< "$line"
+    want[$dest]=$kind
+    if [[ ! -e $dest && ! -L $dest ]]; then add+=("$line"); elif ! same_file "$src" "$dest"; then chg+=("$line"); fi
+  done
+  while IFS=$'\t' read -r kind dest; do
+    [[ $kind == home || $kind == root ]] || continue
+    [[ -n ${want[$dest]:-} ]] || rem+=("$kind"$'\t'"$dest")
+  done < "$MANIFEST"
+
+  local n=$((${#add[@]} + ${#chg[@]} + ${#rem[@]}))
+  if ((n == 0)); then
+    panel "NO FILE DELTA" "Installed files already match the repo."
+  else
+    for line in "${add[@]}"; do IFS=$'\t' read -r kind src dest <<< "$line"; rows+=("+ new      $(tilde "$dest")"); done
+    for line in "${chg[@]}"; do IFS=$'\t' read -r kind src dest <<< "$line"; rows+=("~ changed  $(tilde "$dest")"); done
+    for line in "${rem[@]}"; do IFS=$'\t' read -r kind dest <<< "$line"; rows+=("- removed  $(tilde "$dest")"); done
+    if ((${#rows[@]} > 20)); then local more=$((${#rows[@]} - 20)); rows=("${rows[@]:0:20}" "... and $more more"); fi
+    panel "DELTA // ${#add[@]} new ${#chg[@]} changed ${#rem[@]} removed" "${rows[@]}"
+    echo
+    confirm "Apply? (overwritten files are saved to the backup first)" || die "aborted"
+    need_sudo
+    local UPD="$BACKUP_DIR/updates/$(date +%Y%m%d-%H%M%S)" t orig i=0
+    save_old() {
+      [[ -e $1 || -L $1 ]] || return 0
+      if [[ $2 == home ]]; then t="$UPD/home/${1#"$HOME"/}"; else t="$UPD/root/${1#/}"; fi
+      run_as "$2" mkdir -p "$(dirname "$t")"; run_as "$2" cp -a "$1" "$t"
+    }
+    section "Patching daemons"
+    for line in "${add[@]}"; do
+      IFS=$'\t' read -r kind src dest <<< "$line"
+      backup_one "$dest" "$kind"; put_file "$kind" "$src" "$dest"
+      i=$((i + 1)); bar "$i" "$n" "$(basename "$dest")"
+    done
+    for line in "${chg[@]}"; do
+      IFS=$'\t' read -r kind src dest <<< "$line"
+      save_old "$dest" "$kind"; put_file "$kind" "$src" "$dest"
+      i=$((i + 1)); bar "$i" "$n" "$(basename "$dest")"
+    done
+    for line in "${rem[@]}"; do
+      IFS=$'\t' read -r kind dest <<< "$line"
+      save_old "$dest" "$kind"
+      run_as "$kind" rm -f -- "$dest"; prune_dirs "$kind" "$dest"
+      if [[ $kind == home ]]; then orig="$BACKUP_DIR/home/${dest#"$HOME"/}"; else orig="$BACKUP_DIR/root/${dest#/}"; fi
+      if [[ -e $orig || -L $orig ]]; then run_as "$kind" cp -a "$orig" "$dest"; fi
+      i=$((i + 1)); bar "$i" "$n" "$(basename "$dest")"
+    done
+    bar_done
+    ok "Synced $n files"
+    { for line in "${plan[@]}"; do IFS=$'\t' read -r kind src dest <<< "$line"; printf '%s\t%s\n' "$kind" "$dest"; done
+      if grep -qx dconf "$MANIFEST"; then echo dconf; fi; true; } > "$MANIFEST.new" && mv "$MANIFEST.new" "$MANIFEST"
+    if [[ -d $HOME/commands ]]; then chmod +x "$HOME"/commands/* 2>/dev/null || true; fi
+  fi
+
+  if ((DEPS)); then
+    install_packages ask
+    ensure_fonts
+  fi
+  final_check
+  echo
+  panel "DAEMONS PATCHED" "+${#add[@]} new   ~${#chg[@]} changed   -${#rem[@]} removed" "" "Reload:  hyprctl reload   (quickshell reloads itself)"
+}
+
+# ============================================================== uninstall ===
 do_uninstall() {
   section "Purge protocol // uninstall"
   is_installed || die "not installed (no manifest at $MANIFEST)"
@@ -426,223 +723,25 @@ do_uninstall() {
   need_sudo
 
   section "Purging daemons"
-  local kind path d i=0 total
+  local kind path i=0 total
   total=$(grep -c . "$MANIFEST" || true)
   while IFS=$'\t' read -r kind path; do
     case $kind in
-      home) rm -f -- "$path"
-            d=$(dirname "$path")
-            while [[ $d != "$HOME" && $d != / ]] && rmdir "$d" 2>/dev/null; do d=$(dirname "$d"); done ;;
-      root) sudo rm -f -- "$path"
-            d=$(dirname "$path")
-            while [[ $d != / && $d != /etc && $d != /usr ]] && sudo rmdir "$d" 2>/dev/null; do d=$(dirname "$d"); done ;;
-      bashrc) [[ -f $HOME/.bashrc ]] && sed -i "\|^$MARK_BEGIN\$|,\|^$MARK_END\$|d" "$HOME/.bashrc" ;;
-      dconf) [[ -f ${BACKUP_DIR:-}/dconf.ini ]] && dconf load / < "$BACKUP_DIR/dconf.ini" \
-               || warn "couldn't restore dconf (note: dconf load merges, it can't delete keys that were added)" ;;
+      home|root) run_as "$kind" rm -f -- "$path"; prune_dirs "$kind" "$path" ;;
+      dconf) if [[ -f ${BACKUP_DIR:-}/dconf.ini ]]; then dconf load / < "$BACKUP_DIR/dconf.ini" || true
+             else warn "no dconf backup to restore"; fi ;;
     esac
-    i=$((i+1)); bar "$i" "$total" "$(basename "${path:-$kind}")"
+    i=$((i + 1)); bar "$i" "$total" "$(basename "${path:-$kind}")"
   done < "$MANIFEST"
   bar_done
   ok "Removed $total entries"
-
   if [[ -d ${BACKUP_DIR:-} ]]; then
-    [[ -d $BACKUP_DIR/home ]] && cp -a "$BACKUP_DIR/home/." "$HOME/" && ok "Restored your user files"
-    [[ -d $BACKUP_DIR/root ]] && sudo cp -a "$BACKUP_DIR/root/." / && ok "Restored your system files"
+    if [[ -d $BACKUP_DIR/home ]]; then cp -a "$BACKUP_DIR/home/." "$HOME/" && ok "Restored your user files"; fi
+    if [[ -d $BACKUP_DIR/root ]]; then sudo cp -a "$BACKUP_DIR/root/." / && ok "Restored your system files"; fi
   fi
-
   rm -rf "$STATE_DIR"
   echo
-  panel "TRACES WIPED" \
-    "Backup kept at: $(tilde "${BACKUP_DIR:-?}")" \
-    "(full tarballs inside - delete it when you're happy)" \
-    "" \
-    "Packages from packages.txt were left installed." \
-    "Run: hyprctl reload"
-}
-
-# ---------------------------------------------------------------- update ---
-# Re-syncs an existing install with the repo: adds new files, overwrites changed
-# ones, removes files that were deleted upstream. Keeps your ORIGINAL backup, and
-# saves anything it overwrites to <backup>/updates/<timestamp>/ first.
-do_update() {
-  section "Patch protocol // update"
-  is_installed || die "not installed yet - run './install.sh install' first"
-  # shellcheck disable=SC1090
-  source "$META"
-  [[ -d ${BACKUP_DIR:-} ]] || die "backup dir ${BACKUP_DIR:-?} is gone - run uninstall, then install again"
-
-  # 1. grab the newest repo version, then re-run so the NEW installer logic is used
-  if [[ ${SKIP_PULL:-0} != 1 && -d $REPO/.git ]] && command -v git >/dev/null \
-     && confirm "Fetch the latest version from git first?"; then
-    git -C "$REPO" pull --ff-only || die "git pull failed (local changes in the repo?)"
-    local args=(update --skip-pull); ((YES)) && args+=(--yes)
-    exec bash "$REPO/install.sh" "${args[@]}"
-  fi
-
-  # 2. work out what differs between the repo and what is installed
-  local plan=() line kind src dest
-  mapfile -t plan < <(collect)
-  declare -A want=()
-  local add=() chg=() rem=() rows=()
-  for line in "${plan[@]}"; do
-    IFS=$'\t' read -r kind src dest <<< "$line"
-    want[$dest]=$kind
-    if [[ ! -e $dest && ! -L $dest ]]; then add+=("$line")
-    elif ! cmp -s "$src" "$dest"; then chg+=("$line"); fi
-  done
-  while IFS=$'\t' read -r kind dest; do
-    [[ $kind == home || $kind == root ]] || continue
-    [[ -n ${want[$dest]:-} ]] || rem+=("$kind"$'\t'"$dest")
-  done < "$MANIFEST"
-
-  # ~/.bashrc managed block
-  local had_rc=0 rc_change=0 cur=""
-  grep -qx 'bashrc' "$MANIFEST" && had_rc=1
-  if [[ -f $REPO/home/.bashrc ]]; then
-    [[ -f $HOME/.bashrc ]] && cur=$(sed -n "\|^$MARK_BEGIN\$|,\|^$MARK_END\$|p" "$HOME/.bashrc" | sed '1d;$d')
-    if ((!had_rc)) || [[ $cur != "$(cat "$REPO/home/.bashrc")" ]]; then rc_change=1; fi
-  elif ((had_rc)); then rc_change=1; fi
-
-  local n=$(( ${#add[@]} + ${#chg[@]} + ${#rem[@]} + rc_change ))
-  if ((n == 0)); then
-    echo; panel "NO DELTA" "Nothing to change - the installed files match the repo."
-    return 0
-  fi
-
-  local max=20
-  for line in "${add[@]}"; do IFS=$'\t' read -r kind src dest <<< "$line"; rows+=("+ new      $(tilde "$dest")"); done
-  for line in "${chg[@]}"; do IFS=$'\t' read -r kind src dest <<< "$line"; rows+=("~ changed  $(tilde "$dest")"); done
-  for line in "${rem[@]}"; do IFS=$'\t' read -r kind dest <<< "$line"; rows+=("- removed  $(tilde "$dest")"); done
-  ((rc_change)) && rows+=("~ changed  ~/.bashrc (managed block)")
-  local more=$(( ${#rows[@]} - max ))
-  ((more > 0)) && rows=("${rows[@]:0:$max}" "… and $more more")
-  panel "DELTA // ${#add[@]} new ${#chg[@]} changed ${#rem[@]} removed" "${rows[@]}"
-  echo
-  confirm "Apply the update? (files it overwrites are saved to the backup first)" || die "aborted"
-
-  need_sudo
-  local UPD="$BACKUP_DIR/updates/$(date +%Y%m%d-%H%M%S)" t
-  save_old() { # save_old <dest> <home|root>  -> copy into the updates folder before overwriting
-    local d=$1 k=$2
-    [[ -e $d || -L $d ]] || return 0
-    if [[ $k == home ]]; then t="$UPD/home/${d#"$HOME"/}"; mkdir -p "$(dirname "$t")"; cp -a "$d" "$t"
-    else t="$UPD/root/${d#/}"; sudo mkdir -p "$(dirname "$t")"; sudo cp -a "$d" "$t"; fi
-  }
-  put() { # put <kind> <src> <dest>
-    if [[ $1 == home ]]; then mkdir -p "$(dirname "$3")"; cp -a --remove-destination "$2" "$3"
-    else sudo mkdir -p "$(dirname "$3")"; sudo cp -a --remove-destination "$2" "$3"; fi
-  }
-
-  section "Patching daemons"
-  local i=0 total=$(( ${#add[@]} + ${#chg[@]} + ${#rem[@]} ))
-  for line in "${add[@]}"; do
-    IFS=$'\t' read -r kind src dest <<< "$line"
-    backup_one "$dest" "$kind"; put "$kind" "$src" "$dest"
-    i=$((i+1)); bar "$i" "$total" "$(basename "$dest")"
-  done
-  for line in "${chg[@]}"; do
-    IFS=$'\t' read -r kind src dest <<< "$line"
-    save_old "$dest" "$kind"; put "$kind" "$src" "$dest"
-    i=$((i+1)); bar "$i" "$total" "$(basename "$dest")"
-  done
-  local d orig
-  for line in "${rem[@]}"; do
-    IFS=$'\t' read -r kind dest <<< "$line"
-    save_old "$dest" "$kind"
-    if [[ $kind == home ]]; then
-      rm -f -- "$dest"; d=$(dirname "$dest")
-      while [[ $d != "$HOME" && $d != / ]] && rmdir "$d" 2>/dev/null; do d=$(dirname "$d"); done
-      orig="$BACKUP_DIR/home/${dest#"$HOME"/}"; [[ -e $orig || -L $orig ]] && cp -a "$orig" "$dest"
-    else
-      sudo rm -f -- "$dest"; d=$(dirname "$dest")
-      while [[ $d != / && $d != /etc && $d != /usr ]] && sudo rmdir "$d" 2>/dev/null; do d=$(dirname "$d"); done
-      orig="$BACKUP_DIR/root/${dest#/}"; [[ -e $orig || -L $orig ]] && sudo cp -a "$orig" "$dest"
-    fi
-    i=$((i+1)); bar "$i" "$total" "$(basename "$dest")"
-  done
-  bar_done
-  ((total)) && ok "Synced $total files"
-
-  if ((rc_change)); then
-    [[ -f $HOME/.bashrc ]] && sed -i "\|^$MARK_BEGIN\$|,\|^$MARK_END\$|d" "$HOME/.bashrc"
-    if [[ -f $REPO/home/.bashrc ]]; then
-      backup_one "$HOME/.bashrc" home
-      touch "$HOME/.bashrc"
-      { echo "$MARK_BEGIN"; cat "$REPO/home/.bashrc"; echo "$MARK_END"; } >> "$HOME/.bashrc"
-    fi
-    ok "Updated ~/.bashrc managed block"
-  fi
-
-  # 3. rewrite the manifest so uninstall knows about the new file set
-  local keep_dconf=0; grep -qx 'dconf' "$MANIFEST" && keep_dconf=1
-  { for line in "${plan[@]}"; do IFS=$'\t' read -r kind src dest <<< "$line"; printf '%s\t%s\n' "$kind" "$dest"; done
-    [[ -f $REPO/home/.bashrc ]] && echo "bashrc"
-    ((keep_dconf)) && echo "dconf"
-    true; } > "$MANIFEST.new" && mv "$MANIFEST.new" "$MANIFEST"
-
-  [[ -d $HOME/commands ]] && chmod +x "$HOME"/commands/* 2>/dev/null || true
-
-  echo
-  panel "DAEMONS PATCHED" \
-    "+${#add[@]} new   ~${#chg[@]} changed   -${#rem[@]} removed" \
-    "Old versions saved in: $(tilde "$UPD")" \
-    "" \
-    "Reload:  hyprctl reload" \
-    "(log out/in if greetd or shell files changed)"
-}
-
-# ------------------------------------------------------------------ pull ---
-do_pull() {
-  section "Exfiltrate configs // pull"
-  local p f rel n=0 list=()
-  for p in "${PULL[@]}"; do
-    [[ -e $HOME/$p ]] || { warn "skip ~/$p (not found)"; continue; }
-    while IFS= read -r -d '' f; do
-      rel=${f#"$HOME"/}
-      matches "$rel" "${PULL_EXCLUDES[@]}" && continue
-      list+=("home"$'\t'"$f"$'\t'"$REPO/home/$rel")
-    done < <(find "$HOME/$p" \( -type f -o -type l \) -print0)
-  done
-  for p in "${PULL_ETC[@]}"; do
-    [[ -d $p ]] || continue
-    while IFS= read -r -d '' f; do
-      rel=${f#/}
-      matches "$rel" "${PULL_EXCLUDES[@]}" && continue
-      list+=("root"$'\t'"$f"$'\t'"$REPO/$rel")
-    done < <(find "$p" \( -type f -o -type l \) -print0 2>/dev/null)
-  done
-  ((${#list[@]})) || die "nothing found to pull"
-
-  local rows=() line kind src dest shown=0 max=22
-  for line in "${list[@]}"; do
-    IFS=$'\t' read -r kind src dest <<< "$line"
-    ((shown++ < max)) && rows+=("▸ ${dest#"$REPO"/}")
-  done
-  ((${#list[@]} > max)) && rows+=("… and $((${#list[@]}-max)) more files")
-  panel "EXFIL QUEUE // ${#list[@]} files" "${rows[@]}"
-  echo
-  warn "The repo is PUBLIC - skim the list for tokens, passwords or personal paths first."
-  confirm "Copy these ${#list[@]} files into the repo (overwrites repo copies)?" || die "aborted"
-
-  local i=0
-  for line in "${list[@]}"; do
-    IFS=$'\t' read -r kind src dest <<< "$line"
-    mkdir -p "$(dirname "$dest")"; cp -a --remove-destination "$src" "$dest"
-    n=$((n+1)); bar "$n" "${#list[@]}" "$(basename "$dest")"
-  done
-  bar_done
-  ok "Pulled $n files.  Review with: git -C '$REPO' status"
-
-  local d name others=()
-  for d in "$HOME"/.config/*/; do
-    name=$(basename "$d")
-    [[ " ${PULL[*]} " == *" .config/$name "* ]] || others+=(".config/$name")
-  done
-  if ((${#others[@]})); then
-    echo
-    info "Other things in ~/.config you did NOT pull (add to PULL at the top if you want them):"
-    printf '     %s\n' "${others[@]}" | column -c "$W" 2>/dev/null || printf '     %s\n' "${others[@]}"
-  fi
+  panel "TRACES WIPED" "Backup kept at: $(tilde "${BACKUP_DIR:-?}")" "Installed packages and enabled services were left alone."
 }
 
 do_status() {
@@ -650,51 +749,88 @@ do_status() {
   if is_installed; then
     # shellcheck disable=SC1090
     source "$META"
-    panel "● DAEMON ACTIVE // installed" "Entries:  $(grep -c . "$MANIFEST")" "Backup:   $(tilde "$BACKUP_DIR")"
+    panel "DAEMON ACTIVE // installed" "Entries:  $(grep -c . "$MANIFEST")" "Backup:   $(tilde "$BACKUP_DIR")"
   else
     local olds=() b
-    for b in "$BACKUP_ROOT"/*; do [[ -e $b ]] && olds+=("$(tilde "$b")"); done
-    panel "○ NODE CLEAN // not installed" "${olds[@]:-No old backups found}"
+    for b in "$BACKUP_ROOT"/*; do olds+=("$(tilde "$b")"); done
+    panel "NODE CLEAN // not installed" "${olds[@]:-No old backups found}"
   fi
 }
 
-# ------------------------------------------------------------------ main ---
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+# =================================================================== menu ===
+MENU_CHOICE=""
+menu() {
+  local items labels sel=0 key k2 i n
+  if is_installed; then
+    items=(update doctor uninstall status quit)
+    labels=("UPDATE      pull latest, sync files + packages" "DOCTOR      check dependencies (read-only)" "UNINSTALL   purge daemons, restore old setup" "STATUS      node + backup info" "QUIT        jack out")
+  else
+    items=(install deps doctor status quit)
+    labels=("INSTALL     back up build, install packages + dotfiles" "DEPS        install / verify packages and fonts only" "DOCTOR      check dependencies (read-only)" "STATUS      node + backup info" "QUIT        jack out")
+  fi
+  n=${#items[@]}
+  echo "  $(c "$C_D" '[') $(c "1;$C_R" 'SELECT PROTOCOL') $(c "$C_D" ']')  $(c "$C_D" '↑/↓ or j/k · enter · q')"; echo
+  hide_cursor
+  while true; do
+    for i in "${!items[@]}"; do
+      if ((i == sel)); then printf '\e[K  %s %s\n' "$(c "$C_R" '▶')" "$(c "1;38;5;16;48;5;196" " 0x0$((i + 1))  ${labels[i]} ")"
+      else printf '\e[K     %s  %s\n' "$(c "$C_D" "0x0$((i + 1))")" "$(c "$C_T" "${labels[i]}")"; fi
+    done
+    IFS= read -rsn1 key || key=q
+    if [[ $key == $'\e' ]]; then k2=""; read -rsn2 -t 0.05 k2 || true; key=$k2; fi
+    case $key in
+      '[A'|k) sel=$(((sel + n - 1) % n)) ;;
+      '[B'|j) sel=$(((sel + 1) % n)) ;;
+      q|Q) MENU_CHOICE=quit; break ;;
+      '') MENU_CHOICE=${items[sel]}; break ;;
+    esac
+    printf '\e[%dA' "$n"
+  done
+  show_cursor
+}
 
-cmd=""
-for a in "$@"; do
-  case $a in
-    -y|--yes) YES=1 ;;
-    --fast) ANIM=0 ;;
-    install|uninstall|status|toggle|pull|update) cmd=$a ;;
-    --skip-pull) SKIP_PULL=1 ;;
-    -h|--help) usage; exit 0 ;;
-    *) die "unknown arg: $a" ;;
+do_deps() {
+  section "Dependencies"
+  preflight
+  check_repo
+  install_packages ask
+  ensure_fonts
+  final_check
+  if ((${#FAILED[@]})); then warn "failed: ${FAILED[*]}"; fi
+}
+
+# ==================================================================== main ===
+usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+main() {
+  local cmd="" a
+  for a in "$@"; do
+    case $a in
+      -y|--yes) YES=1 ;;
+      --fast) ANIM=0 ;;
+      --no-deps) DEPS=0 ;;
+      --skip-pull) SKIP_PULL=1 ;;
+      install|uninstall|status|update|deps|doctor) cmd=$a ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown argument: $a   (try --help)" ;;
+    esac
+  done
+  [[ $EUID -eq 0 ]] && die "run as your normal user (sudo is used only where needed)"
+  if [[ -z $cmd ]]; then
+    if [[ -t 0 && -t 1 ]]; then cmd=menu; elif is_installed; then cmd=update; else cmd=install; fi
+  fi
+  banner
+  if [[ $cmd == menu ]]; then menu; cmd=$MENU_CHOICE; fi
+  case $cmd in
+    install)   if is_installed; then die "already installed - use update, or uninstall first"; fi; do_install ;;
+    uninstall) do_uninstall ;;
+    update)    do_update ;;
+    deps)      do_deps ;;
+    doctor)    do_doctor ;;
+    status)    do_status ;;
+    *)         echo "  $(c "$C_D" '>> jacked out.')" ;;
   esac
-done
-[[ $EUID -eq 0 ]] && die "run as your normal user (it uses sudo only where needed)"
+  echo
+}
 
-if [[ -z $cmd ]]; then
-  if [[ -t 0 && -t 1 ]]; then cmd=menu; else cmd=toggle; fi
-fi
-
-banner
-case $cmd in
-  menu)
-    menu
-    case $MENU_CHOICE in
-      install)   do_install ;;
-      uninstall) do_uninstall ;;
-      pull)      do_pull ;;
-      update)    do_update ;;
-      status)    do_status ;;
-      *)         echo "  $(c "$C_D" '>> jacked out.')" ;;
-    esac ;;
-  install)   is_installed && die "already installed - run './install.sh uninstall' first"; do_install ;;
-  uninstall) do_uninstall ;;
-  pull)      do_pull ;;
-  update)    do_update ;;
-  status)    do_status ;;
-  toggle)    if is_installed; then do_uninstall; else do_install; fi ;;
-esac
-echo
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
